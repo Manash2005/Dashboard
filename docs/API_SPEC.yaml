@@ -1,0 +1,495 @@
+openapi: 3.1.0
+info:
+  title: Founder OS API
+  version: 0.1.0
+  description: |
+    REST API for the founder MIS dashboard. All routes except /health are
+    authenticated with a Supabase JWT (Authorization: Bearer <token>).
+    Workspace is passed in the path; the server verifies membership and role.
+    Money is always integer minor units (paise) with a currency code.
+    Errors use RFC 7807 problem+json.
+servers:
+  - url: http://localhost:8000/v1
+
+tags:
+  - name: Workspaces
+  - name: Imports
+  - name: Ledger
+  - name: Metrics
+  - name: Dashboards
+  - name: Reconciliation
+  - name: Connectors
+  - name: Exports
+  - name: Assistant
+
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      security: []
+      responses: { '200': { description: OK } }
+
+  /workspaces:
+    post:
+      tags: [Workspaces]
+      summary: Create workspace (seeds categories, metrics, default dashboard)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                base_currency: { type: string, default: INR }
+                seed_demo_data: { type: boolean, default: false }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Workspace' } } } }
+    get:
+      tags: [Workspaces]
+      summary: List workspaces for current user
+      responses:
+        '200': { description: OK }
+
+  /workspaces/{workspaceId}/imports:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    post:
+      tags: [Imports]
+      summary: Upload a CSV/XLSX workbook (step 1)
+      description: Stores raw file, parses sheets, detects layout, returns the import in `parsed` state.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                mapping_template_id: { type: string, format: uuid, description: Reuse a saved template }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Import' } } } }
+        '409': { description: Identical file already imported }
+        '413': { description: File too large }
+        '415': { description: Unsupported file type }
+    get:
+      tags: [Imports]
+      summary: List imports
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/imports/{importId}:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    get:
+      tags: [Imports]
+      summary: Get import with detected sheets and current mapping
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Import' } } } }
+
+  /workspaces/{workspaceId}/imports/{importId}/propose-mapping:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    post:
+      tags: [Imports]
+      summary: Generate a mapping proposal (heuristics plus LLM) (step 2)
+      description: Sends only headers and a few sample rows to the LLM. Falls back to heuristics if the LLM is unavailable.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MappingDefinition' } } } }
+
+  /workspaces/{workspaceId}/imports/{importId}/mapping:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    put:
+      tags: [Imports]
+      summary: Save the user-confirmed mapping (step 3)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [definition]
+              properties:
+                definition: { $ref: '#/components/schemas/MappingDefinition' }
+                save_as_template: { type: string, description: Template name; omit to not save }
+      responses:
+        '200': { description: OK }
+
+  /workspaces/{workspaceId}/imports/{importId}/preview:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    get:
+      tags: [Imports]
+      summary: Dry run, first 50 normalized rows plus validation errors
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rows: { type: array, items: { $ref: '#/components/schemas/Transaction' } }
+                  errors: { type: array, items: { type: object, properties: { sheet: { type: string }, row: { type: integer }, message: { type: string } } } }
+                  summary: { type: object, properties: { total_rows: { type: integer }, duplicates: { type: integer }, new_categories: { type: array, items: { type: string } } } }
+
+  /workspaces/{workspaceId}/imports/{importId}/commit:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    post:
+      tags: [Imports]
+      summary: Commit to the ledger (idempotent via dedupe keys) (step 4)
+      responses:
+        '200': { description: Committed, content: { application/json: { schema: { $ref: '#/components/schemas/Import' } } } }
+        '422': { description: Mapping incomplete or validation errors }
+
+  /workspaces/{workspaceId}/imports/{importId}/rollback:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { $ref: '#/components/parameters/ImportId' }
+    post:
+      tags: [Imports]
+      summary: Remove every row created by this import
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/mapping-templates:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Imports]
+      summary: List saved mapping templates
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Imports]
+      summary: Create template manually
+      responses: { '201': { description: Created } }
+
+  /workspaces/{workspaceId}/transactions:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Ledger]
+      summary: Query transactions
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: category_id, in: query, schema: { type: string, format: uuid } }
+        - { name: vendor_id, in: query, schema: { type: string, format: uuid } }
+        - { name: direction, in: query, schema: { type: string, enum: [in, out] } }
+        - { name: category_status, in: query, schema: { type: string } }
+        - { name: reconciliation_status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Transaction' } }
+                  next_cursor: { type: [string, 'null'] }
+    post:
+      tags: [Ledger]
+      summary: Add a manual transaction (e.g. cash expense)
+      responses: { '201': { description: Created } }
+
+  /workspaces/{workspaceId}/transactions/{transactionId}:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: transactionId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Ledger]
+      summary: Edit category, vendor, notes (audited)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                category_id: { type: string, format: uuid }
+                vendor_id: { type: string, format: uuid }
+                description: { type: string }
+                create_rule: { type: boolean, description: Also create a categorization rule from this edit }
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/transactions/bulk-categorize:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    post:
+      tags: [Ledger]
+      summary: Apply a category to many transactions, or accept AI suggestions
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/categories:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Ledger]
+      summary: List category tree
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Ledger]
+      summary: Create category
+      responses: { '201': { description: Created } }
+
+  /workspaces/{workspaceId}/metrics:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Metrics]
+      summary: List available metric definitions
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/metrics/{metricKey}/query:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: metricKey, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Metrics]
+      summary: Compute a metric (always SQL, never the LLM)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MetricQuery' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MetricResult' }
+
+  /workspaces/{workspaceId}/dashboards:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Dashboards]
+      summary: List dashboards
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Dashboards]
+      summary: Create dashboard
+      responses: { '201': { description: Created } }
+
+  /workspaces/{workspaceId}/dashboards/{dashboardId}:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: dashboardId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Dashboards]
+      summary: Get dashboard with widgets
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } }
+    put:
+      tags: [Dashboards]
+      summary: Replace dashboard layout and widgets
+      responses: { '200': { description: OK } }
+    delete:
+      tags: [Dashboards]
+      responses: { '204': { description: Deleted } }
+
+  /workspaces/{workspaceId}/dashboards/{dashboardId}/render:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: dashboardId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Dashboards]
+      summary: Resolve every widget's data for a date range in one call
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date_range: { $ref: '#/components/schemas/DateRange' }
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/reconciliation/queue:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Reconciliation]
+      summary: Unmatched bank rows with suggested matches
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/reconciliation/matches/{matchId}:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: matchId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Reconciliation]
+      summary: Confirm or reject a suggested match
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [confirm, reject] }
+      responses: { '200': { description: OK } }
+
+  /workspaces/{workspaceId}/sources:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    get:
+      tags: [Connectors]
+      summary: List connected sources and last sync status
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Connectors]
+      summary: Connect a source (credentials stored encrypted, never returned)
+      responses: { '201': { description: Created } }
+
+  /workspaces/{workspaceId}/sources/{sourceId}/sync:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspaceId' }
+      - { name: sourceId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Connectors]
+      summary: Trigger a sync run
+      responses: { '202': { description: Accepted } }
+
+  /workspaces/{workspaceId}/exports/ca-pack:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    post:
+      tags: [Exports]
+      summary: Generate GST sales invoices plus bank statement pack
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date_range: { $ref: '#/components/schemas/DateRange' }
+                format: { type: string, enum: [zip, csv, pdf], default: zip }
+      responses: { '202': { description: Accepted, returns export job id } }
+
+  /workspaces/{workspaceId}/assistant/messages:
+    parameters: [{ $ref: '#/components/parameters/WorkspaceId' }]
+    post:
+      tags: [Assistant]
+      summary: Ask a question; the assistant answers using metric tools only (V1.5)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                thread_id: { type: string, format: uuid }
+                message: { type: string }
+      responses: { '200': { description: OK } }
+
+  /webhooks/slack:
+    post:
+      tags: [Assistant]
+      summary: Slack events and interactivity (signature verified)
+      security: []
+      responses: { '200': { description: OK } }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    WorkspaceId: { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    ImportId: { name: importId, in: path, required: true, schema: { type: string, format: uuid } }
+  schemas:
+    Money:
+      type: object
+      required: [amount_minor, currency]
+      properties:
+        amount_minor: { type: integer, format: int64 }
+        currency: { type: string, example: INR }
+    DateRange:
+      type: object
+      properties:
+        preset: { type: string, enum: [this_month, last_month, this_week, last_week, last_30_days, this_fy, custom] }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+    Workspace:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        base_currency: { type: string }
+    Import:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [uploaded, parsed, mapping_proposed, mapping_confirmed, committed, failed, rolled_back] }
+        file_name: { type: string }
+        sheets:
+          type: array
+          items:
+            type: object
+            properties:
+              sheet_name: { type: string }
+              layout: { type: string, enum: [long, wide, summary, ignore] }
+              header_row: { type: integer }
+              data_range: { type: string }
+              columns: { type: array, items: { type: string } }
+        stats: { type: object }
+    MappingDefinition:
+      type: object
+      description: See DATA_MODELS.md section 3.1 for the full shape.
+      properties:
+        sheets: { type: array, items: { type: object } }
+        category_map: { type: object, additionalProperties: { type: string } }
+    Transaction:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        occurred_on: { type: string, format: date }
+        amount: { $ref: '#/components/schemas/Money' }
+        direction: { type: string, enum: [in, out] }
+        category_id: { type: [string, 'null'], format: uuid }
+        category_status: { type: string }
+        vendor_id: { type: [string, 'null'], format: uuid }
+        description: { type: [string, 'null'] }
+        reconciliation_status: { type: string }
+        attributes: { type: object }
+    MetricQuery:
+      type: object
+      properties:
+        date_range: { $ref: '#/components/schemas/DateRange' }
+        dimension: { type: string, description: Must be one of the metric's declared dimensions }
+        granularity: { type: string, enum: [day, week, month] }
+        filters: { type: object }
+        compare_to: { type: string, enum: [previous_period, previous_year] }
+    MetricResult:
+      type: object
+      properties:
+        metric_key: { type: string }
+        unit: { type: string }
+        total: { type: number }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string }
+              value: { type: number }
+              comparison: { type: number }
+        definition_version: { type: integer }
+    Dashboard:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        widgets:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              type: { type: string, enum: [kpi, line, bar, stacked_bar, table, pie, waterfall] }
+              metric_key: { type: string }
+              dimension: { type: string }
+              filters: { type: object }
+              options: { type: object }
+              position: { type: object }
+
+security:
+  - bearerAuth: []
