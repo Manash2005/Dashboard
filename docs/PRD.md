@@ -29,10 +29,15 @@ unaccounted expenses and numbers he trusts.
 
 | Role | V1 status | Sees |
 |---|---|---|
-| Admin (founder) | Active | Everything, can edit |
-| Accountant | Schema only | Ledger, invoices, exports; no ads or strategy views |
-| Ops | Schema only | Logistics, inventory; no bank or P&L views |
-| Viewer | Schema only | Read-only dashboards |
+| Founder | Active | Everything in their workspace, can edit, manages members |
+| Employee: accounts | Schema + RLS | Ledger, invoices, reconciliation, exports; no ads or strategy views |
+| Employee: ops | Schema + RLS | Orders, logistics, inventory; no bank or P&L views |
+| Employee: other | Schema + RLS | Read-only dashboards |
+| Admin (developer) | Active | Logins, activity, sync/import health across workspaces; **never** tenant financial data |
+
+Founder and admin are different roles, and the same person can never hold
+both. Employee types are data, so more can be added later (globally or per
+workspace) without a schema change. See `DATA_MODELS.md` section 2.
 
 Product is multi-tenant from day one (`workspace_id` everywhere) so other
 founders can use it later.
@@ -71,7 +76,7 @@ Idempotent: re-uploading the same or an updated workbook never duplicates rows
 ## 6. Scope
 
 ### V1 (MVP): the MIS dashboard and its backend
-- Workspace, auth, admin role (other roles in schema)
+- Workspace, auth, founder role and developer admin console (employee roles in schema and RLS)
 - Workbook import with mapping flow and saved templates
 - Seed/dummy data generator for demos and development
 - Canonical ledger: transactions, categories, vendors, orders, shipments

@@ -69,6 +69,12 @@ seed/                  demo data generator
     reference by `credentials_ref`. Send the LLM only headers and a few sample
     rows for mapping, never full statements by default.
 11. **Audit every user-facing edit** to ledger data (`audit_log`).
+12. **Access is permission-based.** RLS checks permissions (`finance.read`,
+    `logistics.write`, ...), never role names. Founders hold all permissions;
+    employees hold their employee type's. New tables use
+    `private.apply_tenant_rls()`. The platform admin never gets a membership
+    and reads only `admin.*` views. Never add tenant money, descriptions,
+    payloads or free-text errors to those views or to `activity_events`.
 
 ## Commands
 
@@ -82,8 +88,9 @@ supabase start               # local Postgres, Auth, Storage
 uvicorn app.main:app --reload --port 8000
 
 # database
-alembic upgrade head         # or: supabase db push
-python -m seed.generate --workspace demo
+supabase db reset            # local: migrations + supabase/seed.sql (test data)
+supabase db push             # production: migrations only, never the seed
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_checks.sql
 
 # quality
 pytest -q

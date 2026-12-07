@@ -51,8 +51,8 @@ git clone <repo> && cd founder-os
 cp .env.example .env            # fill in values below
 supabase start
 cd api && uv sync
-alembic upgrade head
-python -m seed.generate --workspace demo
+supabase db reset               # applies supabase/migrations + supabase/seed.sql (test data)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_checks.sql
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -95,8 +95,11 @@ Mistake? `POST .../rollback`.
 
 Financial data. Row-level security on every tenant table, encrypted
 credentials, no secrets in logs or LLM prompts, audit log on edits, daily
-backups. Only the admin role is active in V1; accountant, ops and viewer
-roles exist in the schema.
+backups. Roles: founder, employee (ops, accounts, other; extensible) and a
+separate developer admin who sees activity and health but never tenant
+financial data. Production gets migrations only (`supabase db push`); test
+data in `supabase/seed.sql` is for local and staging. See
+[Data models](DATA_MODELS.md) sections 2, 3 and 9.
 
 ## Docs
 
