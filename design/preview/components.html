@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- @dsCard group="Components" name="Controls and tiles" subtitle="Pill buttons · input · status pills · hero and plain stat tiles" viewport="760x320" -->
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><title>Components</title><link rel="stylesheet" href="base.css">
+<style>
+  .btn { height:44px; padding:0 20px; border-radius:var(--radius-pill); border:0; font:600 var(--text-base) var(--font-body); cursor:pointer; }
+  .btn-primary { color:var(--primary-fg); background:linear-gradient(180deg, var(--primary-hover), var(--primary-strong)); }
+  .btn-quiet { background:transparent; color:var(--fg1); box-shadow:inset 0 0 0 1.5px var(--border-strong); }
+  input { height:44px; padding:0 14px; border-radius:var(--radius-control); border:0; background:var(--muted); color:var(--fg1); }
+  .hero { width:220px; border-radius:var(--radius-card); padding:20px; color:#f1f8f3; background:linear-gradient(135deg, var(--forest-800), var(--forest-950)); }
+  .pill { padding:2px 10px; border-radius:var(--radius-pill); font-size:var(--text-xs); font-weight:500; }
+</style></head>
+<body>
+  <div class="row">
+    <button class="btn btn-primary">Review 14</button>
+    <button class="btn btn-quiet">Export for CA</button>
+    <input placeholder="Search description">
+    <span class="pill" style="background:var(--gain-tint);color:var(--gain)">Matched</span>
+    <span class="pill" style="background:var(--attention-tint);color:var(--attention)">Needs category</span>
+    <span class="pill" style="background:var(--loss-tint);color:var(--loss)">Failed</span>
+  </div>
+  <div class="row">
+  <div class="hero">
+    <div style="font-size:var(--text-sm)">Revenue</div>
+    <div style="font:600 var(--text-2xl) var(--font-display)">₹6.43 L</div>
+    <div style="color:#b9e6cb;font-size:var(--text-sm)">▼ down from October</div>
+  </div>
+  <div class="card" style="width:220px">
+    <div style="color:var(--fg2);font-size:var(--text-sm)">Net profit</div>
+    <div style="font:600 var(--text-2xl) var(--font-display)">−₹90,668</div>
+    <div style="color:var(--loss);font-size:var(--text-sm)">▼ down from October</div>
+  </div>
+  </div>
+</body></html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- @dsCard group="Colors" name="Palette" subtitle="Semantic, money state and chart colors, light and dark" viewport="900x760" -->
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><title>Colors</title><link rel="stylesheet" href="base.css"></head>
+<body>
+  <div id="light" class="card" data-label="Light"></div>
+  <div style="height:16px"></div>
+  <div id="dark" class="card theme-dark" data-label="Dark"></div>
+  <script>
+    const names = ["muted","card","border","fg1","fg2","forest-950","forest-800","primary","forest-400","primary-tint","gain","loss","attention","info","chart-1","chart-2","chart-3","chart-4","chart-pos","chart-neg"];
+    for (const id of ["light", "dark"]) {
+      const el = document.getElementById(id);
+      el.innerHTML = "<div>" + el.dataset.label + "</div><div class='row'>" +
+        names.map(n => `<div class="swatch"><i style="background:var(--${n})"></i><span>--${n}</span></div>`).join("") + "</div>";
+    }
+  </script>
+</body></html>

@@ -1,0 +1,32 @@
+{
+  "status": 1,
+  "result": {
+    "84161310011340": {
+      "tracking_data": {
+        "track_status": null,
+        "shipment_status": "delivered",
+        "shipment_track": [
+          { "awb_code": "84161310011340", "order_id": "1001", "shipment_id": "SH1", "courier_company_id": 12,
+            "pickup_date": "2026-11-21 16:20:31", "delivered_date": "2026-11-24 13:05:00",
+            "current_status": "IN TRANSIT", "weight": "0.5", "packages": 1,
+            "delivered_to": "Pune", "destination": "Pune", "origin": "Delhi", "consignee_name": "R" }
+        ],
+        "shipment_track_activities": [ { "date": "2026-11-24 13:05:00", "activity": "DELIVERED", "location": "Pune" } ],
+        "label_url": null,
+        "track_url": "https://track.test/84161310011340"
+      }
+    },
+    "84161310011341": {
+      "tracking_data": {
+        "shipment_status": "rto_in_transit",
+        "shipment_track": [ { "awb_code": "84161310011341", "order_id": "#1002", "pickup_date": "2026-11-22 10:00:00", "delivered_date": null } ]
+      }
+    },
+    "84161310011342": {
+      "tracking_data": {
+        "shipment_status": "return_in_transit",
+        "shipment_track": [ { "awb_code": "84161310011342", "order_id": "1003", "pickup_date": "" } ]
+      }
+    }
+  }
+}

@@ -10,16 +10,19 @@ existing CSV/Excel MIS workbook (or connect tools), data is normalized into a
 canonical ledger, and dashboards are rendered from metric definitions and
 stored widget configuration. An AI assistant (V1.5) talks to the founder over Slack.
 
-Current phase: **backend and AI first, UI later** (sample screens only).
+Current phase: backend and AI, plus a first web slice (sign-in, overview,
+transactions). The web app currently reads Supabase directly under RLS and gets
+totals from the `run_metric` database function. When the FastAPI metrics
+endpoints are built they must call `run_metric` too, so there is one metrics path.
 
 ## Stack
 
-- API: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic (or Supabase migrations), pytest
+- API: Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic (or Supabase migrations), pytest. Connectors use httpx; they write only through `public.connector_ingest` (service role), never straight to tables.
 - Workbook parsing: openpyxl, pandas, python-calamine for speed on large files
 - DB: PostgreSQL via Supabase (RLS on, storage for raw files, Auth for JWT)
 - Jobs: pg-boss style queue on Postgres, or Supabase cron plus a worker process
 - LLM: OpenRouter (key rotation in `llm/keys.py`), LangGraph for the assistant
-- Web (later): Next.js, TypeScript, Tailwind, Recharts; typed client generated from `docs/API_SPEC.yaml`
+- Web: Next.js, TypeScript, Tailwind v4, motion (`motion/react`), lucide-react, supabase-js (a typed API client from `docs/API_SPEC.yaml` comes with the API). Follow `design/`. Vendored components go in `web/src/components/ui/` (shadcn layout); build screens from `web/src/components/kit.tsx`. Nav order lives in `web/src/lib/nav.ts`: Analytics, Dashboard, Transactions, Connections. Shopify connects by OAuth (`web/src/app/api/connect/shopify/`); its client secret is server-only and tokens live in Supabase Vault, never in the browser. Charts are plain HTML from `web/src/components/viz.tsx` (`ChartCard`, `MonthBars`, `HBars`, `DataTable`, `Delta`), no chart library: Dashboard and Analytics share them, one forest series per chart, hatched bars for the comparison period, negatives hang below zero in loss red. Period, compare and channel filters live in the URL (`web/src/lib/period.ts`). Add pages only for V1 scope in `docs/PRD.md`.
 
 ## Repo layout
 
@@ -35,7 +38,8 @@ api/
     llm/               client, key rotation, prompts (versioned)
     db/                models, session, migrations
   tests/
-web/                   Next.js app (later)
+web/                   Next.js app (src/app/(app)/ pages, src/components, src/lib)
+design/                brand, tokens and UI rules
 docs/                  PRD, DATA_MODELS, API_SPEC
 supabase/migrations/
 seed/                  demo data generator
@@ -86,10 +90,14 @@ supabase start               # local Postgres, Auth, Storage
 
 # run
 uvicorn app.main:app --reload --port 8000
+uv run python -m app.sync.scheduler   # keeps connected sources in sync (see README)
 
 # database
 supabase db reset            # local: migrations + supabase/seed.sql (test data)
 supabase db push             # production: migrations only, never the seed
+# The CLI-linked project (csdymrkfizbwfjkhcaok, "Founder OS") IS production, with real
+# founders' data. Never run seed.sql, patches/ or tests/rls_checks.sql against it
+# (they need the seed). A separate test project will come later.
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_checks.sql
 
 # quality

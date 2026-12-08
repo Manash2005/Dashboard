@@ -15,6 +15,7 @@ schema only through a new migration, and update this file in the same change.
 | `0700_activity_and_admin` | platform activity log (partitioned), login tracking, admin views |
 | `0800_reference_data` | permissions, built-in employee types, built-in metrics, new-workspace defaults |
 | `0900_rls_policies` | row-level security for every table, storage bucket policies |
+| `1000_metric_rpc` | `run_metric` / `run_metric_monthly` and the `expenses_by_category` metric |
 
 ## 1. Conventions
 
@@ -164,12 +165,94 @@ raw_files / raw_records   (immutable, as received)
 
 - `sources.kind` is free text (`shopify`, `razorpay`, `bank_csv`, ...), so a
   new connector needs no migration. `credentials_ref` points into the secret
-  store and is never the secret.
+  store and is never the secret: `vault:<uuid>` for a source connected in the
+  app (Supabase Vault), otherwise the name of an environment variable.
 - `raw_records` keeps every version of a source object:
   `unique (workspace_id, source_id, external_id, payload_hash)`.
 - `raw_files` bytes live in the private Storage bucket `raw-files` under
   `<workspace_id>/...`. Storage policies use the same `imports.*` permissions
   and are insert-only.
+
+### 4.1.1 Connector ingestion (migrations 0500–0700)
+
+The sync worker (`api/app/sync/run.py`) writes only through three functions,
+callable by `service_role` alone:
+
+| Function | Does |
+|---|---|
+| `connector_start_run(source)` | Opens a `sync_runs` row; refuses paused or disconnected sources |
+| `connector_ingest(run, batch)` | Writes one batch `{raw, orders, shipments, transactions}`; returns counts |
+| `connector_finish_run(run, status, code, error)` | Closes the run. Only `success` moves `sources.last_synced_at`; `partial`/`failed` set the source to `error` |
+
+Ingest rules, all idempotent (re-sending a batch changes nothing):
+
+- raw payloads: insert once per `payload_hash`, never updated.
+- orders: upsert on `(workspace_id, source_id, external_id)` (the store's order
+  name, e.g. `#1001`). A courier's `rto` is never undone by the store's
+  placed/fulfilled/delivered.
+- shipments: upsert on `(workspace_id, courier, awb)`. Fields a feed leaves out
+  keep their value, so tracking, freight and COD can come from different feeds.
+  A final status never goes back to in transit, `rto` is final, and an `rto`
+  shipment marks its order `rto`. The order is found by its name with or without `#`.
+- transactions: upsert on `dedupe_key`; `category_key` (a `system_key`) sets the
+  category with status `rule`. A person's category choice is kept, and only
+  connector/import rows have their amount restated. Keys in
+  `deleted_transaction_keys` are skipped.
+
+`sources.config` holds each connector's settings (shop domain, ad account,
+channel rules, courier aliases, API version); `credentials_ref` names the
+environment variable that holds the secret, or the Vault secret. See `api/app/connectors/*.py`.
+
+### 4.1.1a One-click connections (migrations 0800–1000)
+
+- `private.oauth_states (state, workspace_id, user_id, provider, shop, expires_at)`:
+  one-time OAuth states, 15 minutes, deleted when used.
+- `shopify_connect_start(workspace, shop)` and `shopify_connect_finish(state, shop, credentials)`
+  run as the signed-in founder (`sources.manage`). Finish stores the token JSON
+  (`access_token`, `expires_at`, `refresh_token`, `refresh_token_expires_at`, `scope`)
+  as the Vault secret `source:<source id>` and sets `status = 'active'`,
+  `credentials_ref = 'vault:<secret id>'`, `config.shop`, `config.connected_via = 'oauth'`,
+  `config.scopes`, `config.connected_at`; it clears `reauth_required` and `uninstalled_at`.
+- `source_disconnect(source)` (`sources.manage`): deletes the secret, `status = 'disconnected'`.
+- Service role only: `connector_credentials(source)` (read), `connector_save_credentials(source, secret)`
+  (rotated tokens), `connector_needs_reauth(source)` (`status = 'error'`, `config.reauth_required`).
+  Signed-in users can never read a secret.
+- `shopify_webhook(topic, shop, body, hmac)` checks the HMAC with the Vault secret
+  `shopify_client_secret`. `app/uninstalled` deletes the tokens and disconnects;
+  `customers/redact` clears that customer's `customer_key` and raw order payloads;
+  `shop/redact` clears all customer keys and raw records of the store;
+  `customers/data_request` needs nothing (no names, emails or phones are stored).
+- `connector_start_run` refuses a second run while one is running (`55006`) and
+  marks a run stuck for 2 hours as failed (`abandoned`).
+
+### 4.1.1b Scheduled syncs (migrations 1100–1200)
+
+- `private.sync_interval(kind, config)`: minutes between syncs per kind
+  (Shopify 60, couriers 180, Razorpay and ads 360), or `config.sync_every_minutes`
+  (15 to 10080). Null for import-only kinds.
+- `connector_due_sources(limit)` (service role only): sources that are active or
+  in error, have credentials, are not waiting for a reconnect, have no run going
+  (younger than 2 hours), and whose latest run started one interval ago, never
+  ran, or started before `config.sync_requested_at`. Requested sources come
+  first, then the longest waiting. Due-ness counts from the latest run start,
+  not `last_synced_at`, so a failing source backs off like a healthy one.
+- `source_request_sync(source)` (`sources.manage`): sets
+  `config.sync_requested_at`. A request is pending while it is later than the
+  latest run start, so nothing clears it.
+- When a sync the founder asked for cannot start (for example, no stored
+  credentials), the worker records a failed run with that code, so the page
+  shows why.
+
+### 4.1.2 Ledger edits by the founder (migrations 0200–0300)
+
+- RLS `finance.write` covers insert, update and delete of `transactions`.
+- `transactions_edit_guard`: origin, `dedupe_key`, workspace and `created_by`
+  never change. A signed-in person cannot change amount, date, direction or
+  currency of an `import`/`connector` row (a sync job, with no user, can).
+  Every edit sets `updated_by`; the audit trigger logs before and after.
+- `deleted_transaction_keys (workspace_id, dedupe_key, deleted_by, deleted_at)`:
+  filled by trigger when a person deletes a line, so a later sync does not
+  bring it back. Readable with `finance.read`.
 
 ### 4.2 Imports
 
@@ -247,6 +330,13 @@ syncs are traced through `import_id` and `sync_runs` instead. The API sets
   "MIS overview" dashboard from `private.seed_workspace_defaults()`. Its
   creator becomes the founder, both done by trigger.
 
+### 5.1 Running metrics
+
+The web app gets every total from `public.run_metric(workspace, key, from, to)`
+(returns the definition's rows as jsonb) or `public.run_metric_monthly(...)`.
+Both are `security invoker`, so RLS applies, and both refuse (rather than
+return zero) when the caller lacks the metric's `required_permission`.
+
 ## 6. Scaling notes
 
 - Every hot query path is indexed with `workspace_id` first.
@@ -262,11 +352,46 @@ syncs are traced through `import_id` and `sync_runs` instead. The API sets
 
 | Kind | Categories (`system_key`) |
 |---|---|
-| revenue | Product sales (`product_sales`), Shipping charged, Other income |
-| cogs | Product purchase, Packaging, Inbound freight |
-| opex | Outbound shipping, RTO charges, Ads (Meta) (`ads_meta`), Ads (Google) (`ads_google`), Payment gateway fees, Software and subscriptions (`software`), Food and meals (`food`), Travel, Salaries and contractors (`salaries`), Rent and utilities (`rent`), Professional fees, Miscellaneous (`misc`) |
-| tax | GST paid, Income tax |
-| transfer | Owner funding, Inter-account transfer, Refunds |
+| revenue | Product sales (`product_sales`), Shipping charged (`shipping_charged`), Other income (`other_income`) |
+| cogs | Product purchase (`product_purchase`), Packaging (`packaging`), Inbound freight (`inbound_freight`) |
+| opex | Outbound shipping (`outbound_shipping`), RTO charges (`rto_charges`), Ads (Meta) (`ads_meta`), Ads (Google) (`ads_google`), Marketing (other) (`marketing_other`), Payment gateway fees (`payment_gateway_fees`), Commissions (`commissions`), Software and subscriptions (`software`), Other variable costs (`other_variable`), Food and meals (`food`), Travel (`travel`), Salaries and contractors (`salaries`), Rent and utilities (`rent`), Professional fees (`professional_fees`), Miscellaneous (`misc`) |
+| tax | GST paid (`gst_paid`), Income tax (`income_tax`) |
+| transfer | Owner funding (`owner_funding`), Inter-account transfer (`inter_account`), Refunds (`refunds`) |
+
+Sub-categories the founder adds (e.g. "Influencer payouts" under Marketing
+(other), "Distributor commission" under Commissions) roll up to their root's
+`system_key`, which is what the P&L reads.
+
+### 7.1 P&L lines and where each comes from
+
+`private.pnl(workspace, from, to, channel)` (metric `pnl`) needs
+`finance.read`, `sales.read` and `logistics.read`. Orders count by the date
+they were placed (IST); ledger lines by their date.
+
+| Line | Source |
+|---|---|
+| GMV | `orders.gross_minor`: incl. GST, before discounts, without shipping charged (Shopify; channel from `orders.sales_channel`: shopify, offline, amazon, b2b) |
+| Discounts | `orders.discount_minor` |
+| Returns (RTO) | gross − discount of orders with status `rto` or `returned` |
+| Cancellations | gross − discount of `cancelled` orders |
+| GST collected | `orders.tax_minor` of kept orders |
+| **Net revenue** | GMV − discounts − returns − cancellations − GST |
+| COGS | `orders.cogs_minor` of kept orders (Shopify unit cost × quantity) |
+| **Gross profit** | Net revenue − COGS |
+| Outward shipping | `shipments.freight_minor + rto_charge_minor` (Velocity / courier reports) |
+| Travel, food and other | ledger roots `travel`, `food`, `misc` (in-app form) |
+| **CM1** | Gross profit − outward shipping − travel/food/other |
+| Marketing | roots `ads_meta`, `ads_google` (connectors), `marketing_other` (in-app form) |
+| Commissions | root `commissions` (in-app form, with sub-category) |
+| Payment gateway | root `payment_gateway_fees` (Razorpay) |
+| Other variable cost | root `other_variable` (in-app form, with sub-category) |
+| Software | root `software` |
+| **EBITDA** | CM1 − marketing − commissions − payment gateway − other variable − software |
+
+Salaries, rent and professional fees are not in this EBITDA (they are not in
+the founder's line list). A channel P&L stops at CM1, without the ledger lines.
+Also returned: `orders`, `aov`, `cm1_per_order`, `gross_margin`, `cm1_margin`,
+`ebitda_margin`.
 
 When a workbook is imported, its own heads are created as categories (with
 `mis_label`) and mapped to the nearest seed category through `category_map`.
@@ -293,6 +418,14 @@ each one requires.
 | `unreconciled_count` | finance.read | Transactions with `reconciliation_status = 'unmatched'` |
 | `uncategorized_count` | finance.read | Transactions with `category_status` uncategorized or suggested |
 | `overspend_vs_prev` | finance.read | Category spend minus same category previous period |
+| `expenses_by_category` | finance.read | `out` spend per category (incl. salaries and rent), excluding taxes and transfers |
+| `pnl` | finance + sales + logistics | The P&L above, one row per line (section 7.1) |
+| `pnl_monthly` (v2) | finance + sales + logistics | The P&L per calendar month; the first and last month are clipped to the range |
+| `net_revenue_by_channel` | sales.read | Net revenue (gross − discount − GST of kept orders) per month and sales channel |
+| `marketing_by_platform` | marketing.read | Spend, attributed revenue, ROAS, new customers and CAC for Meta, Google, other |
+| `courier_performance` | logistics.read | Per courier: shipments, RTO rate, cost per shipment, COD awaiting remittance |
+| `cash_in_out` | finance.read | Cash in and out, excluding transfers |
+| `cash_monthly` | finance.read | `cash_in_out` per month, clipped to the range |
 
 ## 9. Environments and test data
 

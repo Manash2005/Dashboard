@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 32" role="img" aria-label="Founder OS">
+  <rect width="32" height="32" rx="9" fill="#1d7347"/>
+  <rect x="7" y="8" width="18" height="3.5" rx="1.75" fill="#f2f8f4"/>
+  <rect x="7" y="14.25" width="13" height="3.5" rx="1.75" fill="#f2f8f4"/>
+  <rect x="7" y="20.5" width="8" height="3.5" rx="1.75" fill="#f2f8f4"/>
+  <circle cx="22.5" cy="22.25" r="2.5" fill="#f2f8f4"/>
+  <text x="42" y="22.5" font-family="'Bricolage Grotesque', sans-serif" font-size="19" font-weight="600" fill="#131a15">Founder OS</text>
+</svg>

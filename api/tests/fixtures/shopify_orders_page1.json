@@ -1,0 +1,63 @@
+{
+  "data": {
+    "orders": {
+      "pageInfo": { "hasNextPage": true, "endCursor": "CURSOR1" },
+      "nodes": [
+        {
+          "id": "gid://shopify/Order/5001",
+          "name": "#1001",
+          "createdAt": "2026-11-20T04:30:00Z",
+          "updatedAt": "2026-11-22T10:00:00Z",
+          "cancelledAt": null,
+          "test": false,
+          "sourceName": "web",
+          "tags": ["festive"],
+          "taxesIncluded": true,
+          "displayFinancialStatus": "PAID",
+          "displayFulfillmentStatus": "FULFILLED",
+          "paymentGatewayNames": ["Razorpay Secure (UPI, Cards, Wallets, NetBanking)"],
+          "subtotalPriceSet": { "shopMoney": { "amount": "1080.00", "currencyCode": "INR" } },
+          "totalDiscountsSet": { "shopMoney": { "amount": "100.00", "currencyCode": "INR" } },
+          "totalTaxSet": { "shopMoney": { "amount": "164.75", "currencyCode": "INR" } },
+          "totalShippingPriceSet": { "shopMoney": { "amount": "49.00", "currencyCode": "INR" } },
+          "customer": { "id": "gid://shopify/Customer/77", "orders": { "nodes": [ { "id": "gid://shopify/Order/5001" } ] } },
+          "customerJourneySummary": {
+            "firstVisit": { "source": "google", "utmParameters": null },
+            "lastVisit": { "source": "instagram", "utmParameters": { "source": "IG", "medium": "paid" } }
+          },
+          "lineItems": { "pageInfo": { "hasNextPage": false }, "nodes": [
+            { "quantity": 2, "variant": { "id": "gid://shopify/ProductVariant/1" } },
+            { "quantity": 1, "variant": { "id": "gid://shopify/ProductVariant/2" } },
+            { "quantity": 0, "variant": { "id": "gid://shopify/ProductVariant/9" } }
+          ] },
+          "fulfillments": [
+            { "createdAt": "2026-11-21T06:00:00Z", "displayStatus": "IN_TRANSIT",
+              "trackingInfo": [ { "company": "Delhivery", "number": "DLV123456789" } ] }
+          ]
+        },
+        {
+          "id": "gid://shopify/Order/5002",
+          "name": "#1002",
+          "createdAt": "2026-11-21T09:00:00Z",
+          "updatedAt": "2026-11-21T09:05:00Z",
+          "cancelledAt": null,
+          "test": false,
+          "sourceName": "pos",
+          "tags": [],
+          "taxesIncluded": false,
+          "displayFinancialStatus": "PENDING",
+          "displayFulfillmentStatus": "UNFULFILLED",
+          "paymentGatewayNames": ["Cash on Delivery (COD)"],
+          "subtotalPriceSet": { "shopMoney": { "amount": "500", "currencyCode": "INR" } },
+          "totalDiscountsSet": { "shopMoney": { "amount": "0.00", "currencyCode": "INR" } },
+          "totalTaxSet": { "shopMoney": { "amount": "90.00", "currencyCode": "INR" } },
+          "totalShippingPriceSet": { "shopMoney": { "amount": "0.00", "currencyCode": "INR" } },
+          "customer": null,
+          "customerJourneySummary": null,
+          "lineItems": { "pageInfo": { "hasNextPage": false }, "nodes": [ { "quantity": 1, "variant": null } ] },
+          "fulfillments": []
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,229 @@
+@import "tailwindcss";
+@import "../../../design/tokens.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  /* shadcn names, used by components in src/components/ui */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+
+  /* Founder OS names */
+  --color-bg: var(--background);
+  --color-surface: var(--card);
+  --color-sunken: var(--muted);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-fg1: var(--foreground);
+  --color-fg2: var(--muted-foreground);
+  --color-fg3: var(--faint);
+  --color-hatch: var(--hatch);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-strong: var(--primary-strong);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-tint: var(--primary-tint);
+  --color-primary-text: var(--primary-text);
+  --color-gain: var(--gain);
+  --color-gain-tint: var(--gain-tint);
+  --color-loss: var(--loss);
+  --color-loss-tint: var(--loss-tint);
+  --color-attention: var(--attention);
+  --color-attention-tint: var(--attention-tint);
+  --color-info: var(--info);
+  --color-info-tint: var(--info-tint);
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bricolage), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+  --radius-control: 12px;
+  --radius-card: 20px;
+  --radius-panel: 26px;
+}
+
+@utility shadow-card { box-shadow: var(--shadow-card); }
+@utility shadow-pop { box-shadow: var(--shadow-pop); }
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--ring); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation: none !important; }
+}
+
+/* ---------- Surfaces ---------- */
+@utility card {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  padding: 20px;
+  box-shadow: var(--shadow-card);
+}
+@utility panel {
+  border-radius: var(--radius-panel);
+  background: var(--muted);
+}
+/* Hero card: the one dark-green card on a page. A whole card on its own:
+   use it instead of `card`, never with it (Tailwind orders the two
+   utilities itself, and `card`'s background would win). */
+@utility hero {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  padding: 20px;
+  color: #f1f8f3;
+  background: linear-gradient(135deg, var(--forest-800) 0%, var(--forest-950) 100%);
+  box-shadow: 0 14px 30px -16px color-mix(in srgb, var(--forest-950) 70%, transparent);
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(90% 80% at 100% 100%, color-mix(in srgb, var(--forest-400) 28%, transparent), transparent 60%);
+  }
+}
+/* Deep card with ripple rings, for one standout figure. */
+@utility swirl {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: #eef6f1;
+  background: color-mix(in srgb, var(--forest-950) 55%, #000);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -40%;
+    z-index: -1;
+    background:
+      repeating-radial-gradient(circle at 78% 70%, transparent 0 14px, color-mix(in srgb, var(--forest-400) 22%, transparent) 15px 16px),
+      radial-gradient(70% 60% at 85% 85%, var(--forest-700), transparent 70%),
+      radial-gradient(60% 50% at 10% 0%, var(--forest-950), transparent 70%);
+  }
+}
+@utility hatch {
+  background: repeating-linear-gradient(-45deg, var(--hatch) 0 2.4px, transparent 2.4px 8px);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--hatch) 35%, transparent);
+}
+@utility thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--hatch) 55%, transparent) transparent;
+}
+
+/* ---------- Controls ---------- */
+@utility btn-base {
+  display: inline-flex;
+  height: 44px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding-inline: 20px;
+  font-size: var(--text-base);
+  font-weight: 500;
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease), color var(--dur) var(--ease);
+  &:disabled { cursor: default; opacity: 0.5; }
+}
+@utility btn-primary {
+  @apply btn-base;
+  color: var(--primary-fg);
+  background: linear-gradient(180deg, var(--forest-700), var(--forest-950));
+  &:hover:not(:disabled) { background: linear-gradient(180deg, var(--forest-600), var(--forest-800)); }
+}
+@utility btn-quiet {
+  @apply btn-base;
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1.5px var(--line);
+  &:hover:not(:disabled) { background: var(--primary-tint); }
+}
+@utility btn-danger {
+  @apply btn-base;
+  color: var(--card);   /* white on light red, near-black on the dark theme's pink red */
+  background: var(--loss);
+  &:hover:not(:disabled) { background: color-mix(in srgb, var(--loss) 85%, #000); }
+}
+@utility btn-sm {
+  height: 36px;
+  padding-inline: 14px;
+  font-size: var(--text-sm);
+}
+@utility field {
+  height: 44px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--muted);
+  padding-inline: 14px;
+  font-size: var(--text-base);
+  color: var(--foreground);
+  outline: none;
+  &:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent); }
+}
+@utility pill {
+  display: inline-block;
+  white-space: nowrap;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+/* ---------- Dashboard board (finance and logistics both visible) ---------- */
+.dash-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas: "s1 s2" "s3 s4" "an an" "re re" "pr pr" "pg pg" "tr tr";
+}
+@media (min-width: 768px) {
+  .dash-grid { gap: 16px; grid-template-areas: "s1 s2" "s3 s4" "an an" "re pr" "pg tr"; }
+}
+@media (min-width: 1280px) {
+  .dash-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-areas:
+      "s1 s1 s1 s2 s2 s2 s3 s3 s3 s4 s4 s4"
+      "an an an an an an an an re re re re"
+      "pg pg pg pg pr pr pr pr tr tr tr tr";
+  }
+}
+
+/* ---------- Type ---------- */
+@utility page-title {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  @media (min-width: 640px) { font-size: 34px; }
+  @media (min-width: 1280px) { font-size: 38px; }
+}
+@utility section-title {
+  font-size: var(--text-lg);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+@utility figure {
+  font-family: var(--font-display);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}

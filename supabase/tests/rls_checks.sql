@@ -18,6 +18,13 @@ begin
 end;
 $$;
 
+-- One line of Acme's November P&L, run as the current role.
+create function pg_temp.line(p_key text) returns numeric language sql as $$
+  select (e ->> 'value')::numeric
+  from jsonb_array_elements(public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30')) e
+  where e ->> 'key' = p_key
+$$;
+
 -- ids from seed.sql
 --   acme    b0000000-0000-4000-8000-000000000001
 --   zenwear b0000000-0000-4000-8000-000000000002
@@ -131,6 +138,172 @@ begin
 exception when insufficient_privilege then null;
 end $$;
 
+-- ---------------------------------------------------------------- metric RPC
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+select pg_temp.ok(
+  (public.run_metric('b0000000-0000-4000-8000-000000000001', 'expenses_total', '2026-11-01', '2026-11-30') -> 0 ->> 'value')::numeric
+  = (select sum((e ->> 'value')::numeric) from jsonb_array_elements(
+       public.run_metric('b0000000-0000-4000-8000-000000000001', 'expenses_by_category', '2026-11-01', '2026-11-30')) e),
+  'category breakdown adds up to total expenses');
+select pg_temp.ok((select count(*) from public.run_metric_monthly('b0000000-0000-4000-8000-000000000001', 'revenue', '2026-06-01', '2026-11-01')) = 6,
+                  'monthly series returns one row per month');
+do $$
+begin
+  perform public.run_metric('b0000000-0000-4000-8000-000000000002', 'revenue', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: a founder ran a metric on another workspace';
+exception when insufficient_privilege then null;
+end $$;
+
+select pg_temp.login('a0000000-0000-4000-8000-000000000102');
+select pg_temp.ok(jsonb_array_length(public.run_metric('b0000000-0000-4000-8000-000000000001', 'rto_rate', '2026-11-01', '2026-11-30')) = 1,
+                  'ops runs logistics metrics');
+do $$
+begin
+  perform public.run_metric('b0000000-0000-4000-8000-000000000001', 'revenue', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops ran a finance metric';
+exception when insufficient_privilege then null;
+end $$;
+
+-- ---------------------------------------------------------------- channel P&L
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+select pg_temp.ok(pg_temp.line('gmv') > 0, 'P&L has GMV');
+select pg_temp.ok(pg_temp.line('net_revenue') = pg_temp.line('gmv') - pg_temp.line('discounts') - pg_temp.line('returns')
+                  - pg_temp.line('cancellations') - pg_temp.line('gst'), 'net revenue bridges from GMV');
+select pg_temp.ok(pg_temp.line('net_revenue') = (
+    select sum(o.gross_minor - o.discount_minor - o.tax_minor) from public.orders o
+    where o.workspace_id = 'b0000000-0000-4000-8000-000000000001'
+      and (o.placed_at at time zone 'Asia/Kolkata')::date between '2026-11-01' and '2026-11-30'
+      and o.status not in ('cancelled','rto','returned')),
+  'net revenue equals kept orders net of discount and GST');
+select pg_temp.ok(pg_temp.line('gross_profit') = pg_temp.line('net_revenue') - pg_temp.line('cogs'), 'gross profit');
+select pg_temp.ok(pg_temp.line('cm1') = pg_temp.line('gross_profit') - pg_temp.line('outward_shipping') - pg_temp.line('travel_other'), 'CM1');
+select pg_temp.ok(pg_temp.line('ebitda') = pg_temp.line('cm1') - pg_temp.line('marketing') - pg_temp.line('commissions')
+                  - pg_temp.line('payment_gateway') - pg_temp.line('other_variable') - pg_temp.line('software'), 'EBITDA');
+select pg_temp.ok(pg_temp.line('commissions') > 0 and pg_temp.line('other_variable') > 0,
+                  'sub-categories roll up into their P&L line');
+select pg_temp.ok((select sum((e ->> 'value')::numeric) from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'net_revenue_by_channel', '2026-11-01', '2026-11-30')) e)
+                  = pg_temp.line('net_revenue'), 'channels add up to net revenue');
+select pg_temp.ok((select count(*) from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30', 'b2b')) e
+                   where e ->> 'key' in ('ebitda','marketing')) = 0
+                  and (select count(*) from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30', 'b2b')) e
+                   where e ->> 'key' = 'cm1') = 1,
+                  'a channel P&L stops at CM1');
+select pg_temp.ok((select count(*) from public.run_metric_monthly('b0000000-0000-4000-8000-000000000001', 'revenue', '2026-06-01', '2026-11-01', 'amazon')) = 6,
+                  'monthly series accepts a channel');
+select pg_temp.ok((select sum((e ->> 'value')::numeric) from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl_monthly', '2026-10-15', '2026-11-10')) e
+                   where e ->> 'key' = 'net_revenue')
+                  = (select (e ->> 'value')::numeric from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-10-15', '2026-11-10')) e
+                   where e ->> 'key' = 'net_revenue'),
+                  'monthly P&L bars add up to the P&L for a mid-month range');
+select pg_temp.ok((select sum((e ->> 'value')::numeric) from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'cash_monthly', '2026-10-15', '2026-11-10')) e)
+                  = (select (e ->> 'value')::numeric from jsonb_array_elements(
+                     public.run_metric('b0000000-0000-4000-8000-000000000001', 'cash_in_out', '2026-10-15', '2026-11-10')) e),
+                  'monthly cash adds up to the period''s net cash flow');
+do $$
+begin
+  perform public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30', 'x''; drop table t; --');
+  raise exception 'FAIL: an unknown channel was accepted';
+exception when invalid_parameter_value then null;
+end $$;
+
+select pg_temp.login('a0000000-0000-4000-8000-000000000103');
+select pg_temp.ok(jsonb_array_length(public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30')) > 10,
+                  'accounts reads the P&L');
+select pg_temp.login('a0000000-0000-4000-8000-000000000102');
+do $$
+begin
+  perform public.run_metric('b0000000-0000-4000-8000-000000000001', 'pnl', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops read the P&L';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform private.pnl('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops called the P&L function directly';
+exception when insufficient_privilege then null;
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000104');
+do $$
+begin
+  perform private.pnl('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: an "other" employee called the P&L function';
+exception when insufficient_privilege then null;
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+
+-- ---------------------------------------------------------------- founder edits the ledger
+-- The in-app expense form, edit and delete, as the app sends them.
+do $$
+declare
+  v_before numeric := pg_temp.line('commissions');
+  v_cat    uuid;
+  v_id     uuid;
+  v_src    uuid;
+  n        int;
+begin
+  select c.id into v_cat from public.categories c
+  where c.workspace_id = 'b0000000-0000-4000-8000-000000000001' and c.name = 'Sales agent commission';
+
+  insert into public.transactions (workspace_id, occurred_on, amount_minor, direction, category_id, category_status,
+                                   description, created_via, dedupe_key, reconciliation_status, created_by, notes)
+  values ('b0000000-0000-4000-8000-000000000001', '2026-11-20', 123456, 'out', v_cat, 'confirmed',
+          'Test commission', 'manual', 'manual-rls-test', 'ignored', 'a0000000-0000-4000-8000-000000000101', 'from the form')
+  returning id into v_id;
+  perform pg_temp.ok(pg_temp.line('commissions') = v_before + 123456, 'a form expense moves its P&L line by its amount');
+
+  update public.transactions set amount_minor = 100000, notes = 'corrected' where id = v_id;
+  perform pg_temp.ok(pg_temp.line('commissions') = v_before + 100000, 'editing a manual expense moves the P&L');
+  perform pg_temp.ok((select updated_by from public.transactions where id = v_id) = 'a0000000-0000-4000-8000-000000000101',
+                     'an edit records who made it');
+  perform pg_temp.ok(exists (select 1 from public.audit_log where entity_id = v_id and action = 'update'
+                             and actor_id = 'a0000000-0000-4000-8000-000000000101'
+                             and (before ->> 'amount_minor')::bigint = 123456 and (after ->> 'amount_minor')::bigint = 100000),
+                     'an edit is in the audit log with before and after');
+
+  begin
+    update public.transactions set dedupe_key = 'other' where id = v_id;
+    raise exception 'FAIL: a dedupe key was rewritten';
+  exception when insufficient_privilege then null;
+  end;
+
+  select t.id into v_src from public.transactions t
+  where t.workspace_id = 'b0000000-0000-4000-8000-000000000001' and t.created_via in ('import','connector') limit 1;
+  begin
+    update public.transactions set amount_minor = amount_minor + 1 where id = v_src;
+    raise exception 'FAIL: the amount of an imported line was edited';
+  exception when insufficient_privilege then null;
+  end;
+  update public.transactions set description = description where id = v_src;
+  update public.transactions set notes = 'checked' where id = v_src;
+  get diagnostics n = row_count;
+  perform pg_temp.ok(n = 1, 'notes on an imported line can be edited');
+
+  delete from public.transactions where id = v_id;
+  get diagnostics n = row_count;
+  perform pg_temp.ok(n = 1, 'founder deletes a transaction');
+  perform pg_temp.ok(pg_temp.line('commissions') = v_before, 'deleting an expense takes it out of the P&L');
+  perform pg_temp.ok(exists (select 1 from public.audit_log where entity_id = v_id and action = 'delete'),
+                     'a delete is in the audit log');
+  perform pg_temp.ok(exists (select 1 from public.deleted_transaction_keys
+                             where workspace_id = 'b0000000-0000-4000-8000-000000000001' and dedupe_key = 'manual-rls-test'),
+                     'a deleted line is remembered so syncs do not bring it back');
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000102');
+do $$
+declare n int;
+begin
+  delete from public.transactions where workspace_id = 'b0000000-0000-4000-8000-000000000001';
+  get diagnostics n = row_count;
+  perform pg_temp.ok(n = 0, 'ops cannot delete ledger lines');
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+
 -- ---------------------------------------------------------------- anonymous
 reset role;
 select set_config('request.jwt.claims', '', true);
@@ -156,6 +329,140 @@ select pg_temp.ok(not exists (
   select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where n.nspname = 'public' and c.relkind in ('r','p') and not c.relrowsecurity),
   'RLS enabled on every public table, partitions included');
+
+-- A connector (no signed-in user) may restate an imported line's amount.
+do $$
+declare n int;
+begin
+  update public.transactions set amount_minor = amount_minor + 1
+  where id = (select id from public.transactions
+              where workspace_id = 'b0000000-0000-4000-8000-000000000001' and created_via in ('import','connector') limit 1);
+  get diagnostics n = row_count;
+  perform pg_temp.ok(n = 1, 'a sync job can correct an imported amount');
+end $$;
+
+-- Connector ingestion (what api/app/sync calls with the service key).
+select pg_temp.ok(not has_function_privilege('authenticated', 'public.connector_ingest(uuid, jsonb)', 'execute')
+              and not has_function_privilege('anon', 'public.connector_ingest(uuid, jsonb)', 'execute')
+              and not has_function_privilege('authenticated', 'public.connector_start_run(uuid)', 'execute')
+              and not has_function_privilege('authenticated', 'public.connector_finish_run(uuid, text, text, text)', 'execute')
+              and has_function_privilege('service_role', 'public.connector_ingest(uuid, jsonb)', 'execute'),
+                  'only the service role can call the connector functions');
+do $$
+declare
+  ws  constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  src uuid;
+  run uuid;
+  b   jsonb;
+  r   jsonb;
+  n   int;
+  tx  record;
+begin
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref)
+  values (ws, 'shopify', 'Connector test store', 'SHOPIFY_TEST_TOKEN') returning id into src;
+  insert into public.deleted_transaction_keys (workspace_id, dedupe_key) values (ws, 'conn-test:deleted');
+  run := public.connector_start_run(src);
+
+  b := jsonb_build_object(
+    'raw', jsonb_build_array(jsonb_build_object('external_id', 'order/T-1', 'payload', '{"name":"#T-1","total":"1180.00"}'::jsonb)),
+    'orders', jsonb_build_array(jsonb_build_object(
+      'external_id', '#T-1', 'raw_external_id', 'order/T-1', 'placed_at', '2026-11-20T10:00:00+05:30',
+      'gross_minor', 118000, 'discount_minor', 10000, 'tax_minor', 16475, 'payment_mode', 'cod', 'status', 'fulfilled',
+      'sales_channel', 'b2b', 'cogs_minor', 40000)),
+    'shipments', jsonb_build_array(jsonb_build_object(
+      'courier', 'Velocity', 'awb', 'CONNTEST1', 'order_external_id', 'T-1', 'status', 'in_transit', 'freight_minor', 5000)),
+    'transactions', jsonb_build_array(
+      jsonb_build_object('dedupe_key', 'conn-test:fee', 'occurred_on', '2026-11-21', 'amount_minor', 2360,
+                         'direction', 'out', 'category_key', 'payment_gateway_fees', 'description', 'Razorpay fees'),
+      jsonb_build_object('dedupe_key', 'conn-test:deleted', 'occurred_on', '2026-11-21', 'amount_minor', 999,
+                         'direction', 'out', 'category_key', 'payment_gateway_fees')));
+
+  r := public.connector_ingest(run, b);
+  perform pg_temp.ok((r->>'raw_new')::int = 1 and (r->>'orders_new')::int = 1 and (r->>'shipments_new')::int = 1
+                     and (r->>'transactions_new')::int = 1 and (r->>'transactions_skipped_deleted')::int = 1,
+                     'first batch lands: ' || r::text);
+  perform pg_temp.ok((select o.raw_record_id is not null and o.sales_channel = 'b2b' and o.cogs_minor = 40000
+                      from public.orders o where o.source_id = src and o.external_id = '#T-1'),
+                     'order keeps its raw record, channel and cost');
+  perform pg_temp.ok((select s.order_id is not null and s.courier = 'velocity' from public.shipments s
+                      where s.workspace_id = ws and s.awb = 'CONNTEST1'), 'shipment links to the order without the #');
+  perform pg_temp.ok((select t.category_status = 'rule' and t.created_via = 'connector' and t.source_id = src
+                      from public.transactions t where t.workspace_id = ws and t.dedupe_key = 'conn-test:fee'),
+                     'connector line is categorized by rule');
+  perform pg_temp.ok(not exists (select 1 from public.transactions where workspace_id = ws and dedupe_key = 'conn-test:deleted'),
+                     'a line a person deleted is not brought back');
+
+  -- the same batch again changes nothing
+  r := public.connector_ingest(run, b);
+  perform pg_temp.ok(coalesce((r->>'raw_new')::int, 0) = 0 and (r->>'transactions_unchanged')::int = 1
+                     and coalesce((r->>'transactions_new')::int, 0) = 0 and (r->>'orders_updated')::int = 1,
+                     're-sending a batch is idempotent: ' || r::text);
+  select count(*) into n from public.raw_records where source_id = src;
+  perform pg_temp.ok(n = 1, 'raw payload stored once');
+
+  -- a tracking update without freight: keeps the freight, marks the order RTO
+  r := public.connector_ingest(run, jsonb_build_object('shipments', jsonb_build_array(jsonb_build_object(
+         'courier', 'velocity', 'awb', 'CONNTEST1', 'status', 'rto'))));
+  perform pg_temp.ok((select s.freight_minor = 5000 and s.status = 'rto' from public.shipments s
+                      where s.workspace_id = ws and s.awb = 'CONNTEST1'), 'tracking update keeps freight');
+  perform pg_temp.ok((select o.status = 'rto' from public.orders o where o.source_id = src and o.external_id = '#T-1'),
+                     'RTO shipment marks its order RTO');
+  -- a late store update and a stale tracking event do not undo it
+  perform public.connector_ingest(run, b);
+  perform pg_temp.ok((select o.status = 'rto' from public.orders o where o.source_id = src and o.external_id = '#T-1'),
+                     'store "fulfilled" does not undo RTO');
+  perform pg_temp.ok((select s.status = 'rto' from public.shipments s where s.workspace_id = ws and s.awb = 'CONNTEST1'),
+                     'stale in-transit event does not undo RTO');
+  perform public.connector_ingest(run, jsonb_build_object('shipments', jsonb_build_array(jsonb_build_object(
+         'courier', 'velocity', 'awb', 'CONNTEST1', 'status', 'delivered'))));
+  perform pg_temp.ok((select s.status = 'rto' from public.shipments s where s.workspace_id = ws and s.awb = 'CONNTEST1'),
+                     'a later "delivered" does not undo RTO');
+
+  -- a person recategorizes the line; the source then restates the amount
+  update public.transactions set category_id = (select id from public.categories where workspace_id = ws and system_key = 'other_variable'),
+         category_status = 'confirmed'
+  where workspace_id = ws and dedupe_key = 'conn-test:fee';
+  r := public.connector_ingest(run, jsonb_build_object('transactions', jsonb_build_array(
+         jsonb_build_object('dedupe_key', 'conn-test:fee', 'occurred_on', '2026-11-21', 'amount_minor', 2400,
+                            'direction', 'out', 'category_key', 'payment_gateway_fees'))));
+  select * into tx from public.transactions where workspace_id = ws and dedupe_key = 'conn-test:fee';
+  perform pg_temp.ok(tx.amount_minor = 2400 and tx.category_status = 'confirmed'
+                     and tx.category_id = (select id from public.categories where workspace_id = ws and system_key = 'other_variable'),
+                     'restated amount lands, the person''s category stays');
+
+  -- an unknown category key leaves the line uncategorized
+  r := public.connector_ingest(run, jsonb_build_object('transactions', jsonb_build_array(
+         jsonb_build_object('dedupe_key', 'conn-test:unknown', 'occurred_on', '2026-11-21', 'amount_minor', 100,
+                            'direction', 'in', 'category_key', 'no_such_category'))));
+  perform pg_temp.ok((select category_id is null and category_status = 'uncategorized' from public.transactions
+                      where workspace_id = ws and dedupe_key = 'conn-test:unknown'), 'unknown category key stays uncategorized');
+
+  perform public.connector_finish_run(run, 'success');
+  perform pg_temp.ok((select r2.status = 'success' and r2.finished_at is not null and (r2.stats->>'transactions_new')::int = 2
+                      from public.sync_runs r2 where r2.id = run), 'run closes with running totals');
+  perform pg_temp.ok((select last_synced_at is not null from public.sources where id = src), 'source shows last sync');
+  begin
+    perform public.connector_ingest(run, b);
+    raise exception 'FAIL: ingest into a finished run';
+  exception when object_not_in_prerequisite_state then null;
+  end;
+  -- a partial run keeps the old watermark so the next run refetches the window
+  update public.sources set last_synced_at = '2026-11-01T00:00:00+05:30' where id = src;
+  run := public.connector_start_run(src);
+  perform public.connector_finish_run(run, 'partial', 'http_500', 'chunk 2 failed');
+  perform pg_temp.ok((select last_synced_at = '2026-11-01T00:00:00+05:30' and status = 'error' from public.sources where id = src),
+                     'a partial run does not move last_synced_at');
+  run := public.connector_start_run(src);
+  perform public.connector_finish_run(run, 'success');
+  perform pg_temp.ok((select last_synced_at > '2026-11-01T00:00:00+05:30' and status = 'active' from public.sources where id = src),
+                     'the next successful run moves it and clears the error');
+  update public.sources set status = 'paused' where id = src;
+  begin
+    perform public.connector_start_run(src);
+    raise exception 'FAIL: a paused source started a run';
+  exception when object_not_in_prerequisite_state then null;
+  end;
+end $$;
 
 do $$
 begin
@@ -199,7 +506,355 @@ exception when raise_exception then
   if sqlerrm like 'FAIL%' then raise; end if;
 end $$;
 
--- Every built-in metric template compiles and runs against the seed.
+-- ---------------------------------------------------------------- one-click Shopify connection
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000102');
+do $$
+begin
+  perform public.shopify_connect_start('b0000000-0000-4000-8000-000000000001', 'acme-naturals.myshopify.com');
+  raise exception 'FAIL: ops started a store connection';
+exception when insufficient_privilege then null;
+end $$;
+
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+create temp table oauth_t (src uuid, ref text, st text);
+do $$
+declare
+  ws constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  st text; st2 text; src uuid; src2 uuid; ref text;
+begin
+  begin
+    perform public.shopify_connect_start(ws, 'evil.com/x.myshopify.com');
+    raise exception 'FAIL: a non-Shopify address was accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  st := public.shopify_connect_start(ws, 'Acme-Naturals.myshopify.com');
+  perform pg_temp.ok(length(st) = 48, 'start returns a random state');
+  begin
+    perform public.shopify_connect_finish(st, 'someone-else.myshopify.com', '{"access_token": "x"}');
+    raise exception 'FAIL: a different store finished the connection';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.shopify_connect_finish('not-a-state', 'acme-naturals.myshopify.com', '{"access_token": "x"}');
+    raise exception 'FAIL: an unknown state finished the connection';
+  exception when insufficient_privilege then null;
+  end;
+  src := public.shopify_connect_finish(st, 'acme-naturals.myshopify.com',
+           '{"access_token": "shpat_one", "refresh_token": "shprt_one", "scope": "read_orders,read_all_orders"}');
+  perform pg_temp.ok(src = (select id from public.sources where workspace_id = ws and kind = 'shopify' and display_name = 'Shopify store'),
+                     'connecting adopts the workspace''s existing Shopify source');
+  select credentials_ref into ref from public.sources where id = src;
+  perform pg_temp.ok((select ref like 'vault:%' and status = 'active' and config ->> 'shop' = 'acme-naturals.myshopify.com'
+                             and config ->> 'connected_via' = 'oauth' from public.sources where id = src),
+                     'the source points at a Vault secret and names the store');
+  begin
+    perform public.shopify_connect_finish(st, 'acme-naturals.myshopify.com', '{"access_token": "again"}');
+    raise exception 'FAIL: a state was used twice';
+  exception when insufficient_privilege then null;
+  end;
+  update public.sources set config = config || '{"reauth_required": true}' where id = src;
+  perform pg_temp.ok((select (config ->> 'reauth_required')::boolean from public.sources where id = src),
+                     'a source can be flagged for reconnecting');
+  st2 := public.shopify_connect_start(ws, 'acme-naturals.myshopify.com');
+  src2 := public.shopify_connect_finish(st2, 'acme-naturals.myshopify.com', '{"access_token": "shpat_two", "refresh_token": "shprt_two"}');
+  perform pg_temp.ok(src2 = src and (select credentials_ref from public.sources where id = src) = ref,
+                     'reconnecting the same store updates the same source and secret');
+  perform pg_temp.ok((select not (config ? 'reauth_required') from public.sources where id = src),
+                     'reconnecting clears the reconnect flag');
+  insert into oauth_t values (src, ref, public.shopify_connect_start(ws, 'acme-naturals.myshopify.com'));
+end $$;
+
+do $$
+begin
+  perform count(*) from vault.decrypted_secrets;
+  raise exception 'FAIL: a signed-in user read Vault';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.connector_credentials((select src from oauth_t));
+  raise exception 'FAIL: a signed-in user read connector credentials';
+exception when insufficient_privilege then null;
+end $$;
+
+-- another user cannot finish the founder's connection
+select pg_temp.login('a0000000-0000-4000-8000-000000000201');
+do $$
+begin
+  perform public.shopify_connect_finish((select st from oauth_t), 'acme-naturals.myshopify.com', '{"access_token": "x"}');
+  raise exception 'FAIL: another user finished the founder''s connection';
+exception when insufficient_privilege then null;
+end $$;
+
+reset role;
+select set_config('request.jwt.claims', '', true);
+select pg_temp.ok(not has_function_privilege('authenticated', 'public.connector_credentials(uuid)', 'execute')
+              and not has_function_privilege('authenticated', 'public.connector_save_credentials(uuid, text)', 'execute')
+              and has_function_privilege('service_role', 'public.connector_credentials(uuid)', 'execute')
+              and has_function_privilege('anon', 'public.shopify_webhook(text, text, text, text)', 'execute')
+              and not has_function_privilege('anon', 'public.shopify_connect_start(uuid, text)', 'execute'),
+                  'credentials functions are for the worker only; the webhook is public but signed');
+select pg_temp.ok(public.connector_credentials((select src from oauth_t))::jsonb ->> 'access_token' = 'shpat_two',
+                  'the worker reads the latest tokens from Vault');
+select public.connector_save_credentials((select src from oauth_t), '{"access_token": "shpat_three"}');
+select pg_temp.ok(public.connector_credentials((select src from oauth_t))::jsonb ->> 'access_token' = 'shpat_three',
+                  'the worker saves refreshed tokens');
+
+-- an expired state is refused
+update private.oauth_states set expires_at = now() - interval '1 minute' where state = (select st from oauth_t);
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+do $$
+begin
+  perform public.shopify_connect_finish((select st from oauth_t), 'acme-naturals.myshopify.com', '{"access_token": "x"}');
+  raise exception 'FAIL: an expired state finished the connection';
+exception when insufficient_privilege then null;
+end $$;
+select set_config('request.jwt.claims', '', true);
+
+-- webhooks: signed with the app's client secret (a test one when Vault has none)
+do $$
+declare
+  ws  constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  src uuid := (select src from oauth_t);
+  key text;
+  body text;
+  gid text := 'gid://shopify/Customer/4242';
+  rr  uuid;
+begin
+  select decrypted_secret into key from vault.decrypted_secrets where name = 'shopify_client_secret';
+  if key is null then
+    perform vault.create_secret('rls-test-client-secret', 'shopify_client_secret');
+    key := 'rls-test-client-secret';
+  end if;
+
+  -- a customer erasure request clears that customer's hash and raw payloads
+  insert into public.raw_records (workspace_id, source_id, external_id, payload, payload_hash)
+  values (ws, src, 'gid://shopify/Order/9001', jsonb_build_object('id', 'gid://shopify/Order/9001', 'customer', jsonb_build_object('id', gid)), 'h9001')
+  returning id into rr;
+  insert into public.orders (workspace_id, source_id, raw_record_id, external_id, placed_at, gross_minor, status, customer_key)
+  values (ws, src, rr, '#9001', now(), 1000, 'placed', encode(extensions.digest(ws::text || ':' || gid, 'sha256'), 'hex'));
+
+  body := '{"shop_domain":"acme-naturals.myshopify.com","customer":{"id":4242},"orders_to_redact":[9001]}';
+  perform pg_temp.ok(not public.shopify_webhook('customers/redact', 'acme-naturals.myshopify.com', body, 'bm90LXRoZS1zaWduYXR1cmU='),
+                     'a webhook with a wrong signature is refused');
+  perform pg_temp.ok((select customer_key is not null from public.orders where source_id = src and external_id = '#9001'),
+                     'and changes nothing');
+  perform pg_temp.ok(public.shopify_webhook('customers/redact', 'acme-naturals.myshopify.com', body,
+                       encode(extensions.hmac(convert_to(body, 'UTF8'), convert_to(key, 'UTF8'), 'sha256'), 'base64')),
+                     'a signed webhook is accepted');
+  perform pg_temp.ok((select customer_key is null and raw_record_id is null from public.orders where source_id = src and external_id = '#9001')
+                     and not exists (select 1 from public.raw_records where id = rr),
+                     'customers/redact removes the customer''s hash and raw payload');
+
+  body := '{"id":1,"myshopify_domain":"acme-naturals.myshopify.com"}';
+  perform public.shopify_webhook('app/uninstalled', 'acme-naturals.myshopify.com', body,
+            encode(extensions.hmac(convert_to(body, 'UTF8'), convert_to(key, 'UTF8'), 'sha256'), 'base64'));
+  perform pg_temp.ok((select status = 'disconnected' and credentials_ref is null from public.sources where id = src)
+                     and not exists (select 1 from vault.secrets where id = substr((select ref from oauth_t), 7)::uuid),
+                     'app/uninstalled disconnects the source and deletes its tokens');
+end $$;
+
+-- one sync at a time per source
+do $$
+declare src uuid; r uuid;
+begin
+  insert into public.sources (workspace_id, kind, display_name) values ('b0000000-0000-4000-8000-000000000001', 'velocity', 'Run guard test')
+  returning id into src;
+  r := public.connector_start_run(src);
+  begin
+    perform public.connector_start_run(src);
+    raise exception 'FAIL: two syncs ran at once';
+  exception when object_in_use then null;
+  end;
+  update public.sync_runs set started_at = now() - interval '3 hours' where id = r;
+  perform public.connector_start_run(src);
+  perform pg_temp.ok((select status = 'failed' and error_code = 'abandoned' from public.sync_runs where id = r),
+                     'a run stuck for hours is closed so the next can start');
+end $$;
+
+-- scheduled syncs: which sources are due, and "Sync now"
+create temp table sched_t (name text primary key, id uuid);
+grant select on sched_t to authenticated;
+do $$
+declare
+  ws constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  v uuid;
+begin
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref)
+  values (ws, 'delhivery', 'Sched never ran', 'SCHED_A') returning id into v;
+  insert into sched_t values ('never', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref)
+  values (ws, 'delhivery', 'Sched recent', 'SCHED_B') returning id into v;
+  insert into public.sync_runs (workspace_id, source_id, started_at, finished_at, status)
+  values (ws, v, now() - interval '30 minutes', now() - interval '29 minutes', 'success');
+  insert into sched_t values ('recent', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref, status)
+  values (ws, 'delhivery', 'Sched failed long ago', 'SCHED_C', 'error') returning id into v;
+  insert into public.sync_runs (workspace_id, source_id, started_at, finished_at, status, error_code)
+  values (ws, v, now() - interval '4 hours', now() - interval '4 hours', 'failed', 'network');
+  insert into sched_t values ('failed_old', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref)
+  values (ws, 'delhivery', 'Sched running', 'SCHED_D') returning id into v;
+  insert into public.sync_runs (workspace_id, source_id, started_at, status)
+  values (ws, v, now() - interval '10 minutes', 'running');
+  insert into sched_t values ('running', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref, status, config)
+  values (ws, 'shopify', 'Sched reauth', 'SCHED_E', 'error', '{"reauth_required": true}') returning id into v;
+  insert into sched_t values ('reauth', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref)
+  values (ws, 'bank_csv', 'Sched import only', 'SCHED_F') returning id into v;
+  insert into sched_t values ('import_only', v);
+
+  insert into public.sources (workspace_id, kind, display_name)
+  values (ws, 'delhivery', 'Sched no credentials') returning id into v;
+  insert into sched_t values ('no_creds', v);
+
+  insert into public.sources (workspace_id, kind, display_name, credentials_ref, status)
+  values (ws, 'delhivery', 'Sched paused', 'SCHED_G', 'paused') returning id into v;
+  insert into sched_t values ('paused', v);
+end $$;
+
+create function pg_temp.due(p_name text) returns boolean language sql as $$
+  select exists (select 1 from public.connector_due_sources(200) d join sched_t t on t.id = d.source_id where t.name = p_name)
+$$;
+select pg_temp.ok(pg_temp.due('never') and pg_temp.due('failed_old'),
+                  'a source that never ran, or whose last run is older than its interval, is due');
+select pg_temp.ok(not pg_temp.due('recent') and not pg_temp.due('running') and not pg_temp.due('reauth')
+                  and not pg_temp.due('import_only') and not pg_temp.due('no_creds') and not pg_temp.due('paused'),
+                  'recent, running, reconnect-needed, import-only, credential-less and paused sources are not due');
+select pg_temp.ok(not exists (select 1 from public.connector_due_sources(200, array[(select id from sched_t where name = 'never')]) d
+                              where d.source_id = (select id from sched_t where name = 'never')),
+                  'the worker can exclude sources it is skipping');
+select pg_temp.ok(not has_function_privilege('authenticated', 'public.connector_due_sources(int, uuid[])', 'execute')
+              and has_function_privilege('service_role', 'public.connector_due_sources(int, uuid[])', 'execute')
+              and not has_function_privilege('anon', 'public.source_request_sync(uuid)', 'execute'),
+                  'only the worker lists due sources');
+
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000102');
+do $$
+begin
+  perform public.source_request_sync((select id from sched_t where name = 'recent'));
+  raise exception 'FAIL: ops asked for a sync';
+exception when insufficient_privilege then null;
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+select public.source_request_sync((select id from sched_t where name = 'recent'));
+do $$
+begin
+  perform public.source_request_sync((select id from sched_t where name = 'import_only'));
+  raise exception 'FAIL: an import-only source was queued';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.source_request_sync((select id from sched_t where name = 'reauth'));
+  raise exception 'FAIL: a source waiting for reconnect was queued';
+exception when invalid_parameter_value then null;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', true);
+
+select pg_temp.ok(pg_temp.due('recent') and (select requested from public.connector_due_sources(1)),
+                  'Sync now makes a recent source due, ahead of the rest');
+select pg_temp.ok(exists (select 1 from public.connector_due_sources(200, array[(select id from sched_t where name = 'recent')]) d
+                          where d.source_id = (select id from sched_t where name = 'recent')),
+                  'an excluded source still runs when the founder asks');
+do $$
+declare src uuid := (select id from sched_t where name = 'recent');
+begin
+  perform public.connector_finish_run(public.connector_start_run(src), 'success');
+  perform pg_temp.ok(not pg_temp.due('recent'), 'the run that follows answers the request');
+  update public.sources set config = (config - 'sync_requested_at') || '{"sync_every_minutes": 1}' where id = src;
+  update public.sync_runs set started_at = now() - interval '20 minutes' where source_id = src;
+  perform pg_temp.ok(pg_temp.due('recent'), 'a per-source interval applies, with a 15-minute floor');
+  update public.sync_runs set started_at = now() - interval '10 minutes' where source_id = src;
+  perform pg_temp.ok(not pg_temp.due('recent'), 'nothing syncs more often than every 15 minutes');
+end $$;
+
+-- sign-up: a new account names its company and becomes its founder
+insert into auth.users (instance_id, id, aud, role, email, encrypted_password, raw_app_meta_data, raw_user_meta_data,
+                        created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token)
+values ('00000000-0000-0000-0000-000000000000', 'a0000000-0000-4000-8000-000000000301', 'authenticated', 'authenticated',
+        'newfounder@pilot.test', '', '{"provider":"email"}', '{"full_name":"New Founder"}', now(), now(), '', '', '', '');
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000301');
+create temp table signup_t (ws uuid);
+grant all on signup_t to authenticated;
+insert into signup_t select public.create_workspace('  Pilot Foods & Co.  ');
+select pg_temp.ok((select name = 'Pilot Foods & Co.' and slug ~ '^pilot-foods-co-[0-9a-f]{6}$' from public.workspaces where id = (select ws from signup_t)),
+                  'a new account creates its company');
+select pg_temp.ok((select role = 'founder' and status = 'active' from public.memberships
+                   where workspace_id = (select ws from signup_t) and user_id = 'a0000000-0000-4000-8000-000000000301'),
+                  'and becomes its founder');
+select pg_temp.ok('finance.read' in (select public.my_permissions((select ws from signup_t))),
+                  'with the founder''s permissions');
+select pg_temp.ok((select count(*) > 0 from public.categories where workspace_id = (select ws from signup_t)),
+                  'and the standard categories');
+do $$
+begin
+  perform public.create_workspace('   ');
+  raise exception 'FAIL: a blank company name was accepted';
+exception when invalid_parameter_value then null;
+end $$;
+select public.create_workspace('Second Co');
+select public.create_workspace('Third Co');
+do $$
+begin
+  perform public.create_workspace('Fourth Co');
+  raise exception 'FAIL: one account created a fourth company';
+exception when invalid_parameter_value then null;
+end $$;
+
+-- feedback: sent by members, read only by the platform admin
+select public.send_feedback('The dashboard is great', '/dashboard', (select ws from signup_t));
+do $$
+begin
+  perform public.send_feedback('x', null, 'b0000000-0000-4000-8000-000000000001');
+  raise exception 'FAIL: feedback was filed under a company the sender is not in';
+exception when insufficient_privilege then null;
+end $$;
+select pg_temp.ok(not exists (select 1 from public.feedback), 'users cannot read the feedback table');
+do $$
+begin
+  perform public.admin_overview();
+  raise exception 'FAIL: a founder opened the admin console';
+exception when insufficient_privilege then null;
+end $$;
+
+select pg_temp.login('a0000000-0000-4000-8000-000000000001');
+do $$
+begin
+  perform public.create_workspace('Admin Co');
+  raise exception 'FAIL: the platform admin created a company';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+declare o jsonb := public.admin_overview(); f uuid;
+begin
+  perform pg_temp.ok(jsonb_array_length(o -> 'workspaces') >= 3 and jsonb_array_length(o -> 'users') >= 6,
+                     'the admin console lists companies and users');
+  perform pg_temp.ok((o -> 'feedback' -> 0 ->> 'message') = 'The dashboard is great'
+                     and (o -> 'feedback' -> 0 ->> 'email') = 'newfounder@pilot.test',
+                     'the admin reads feedback with who sent it');
+  perform pg_temp.ok(o::text !~* '(amount_minor|description|payload|credentials|"error":)',
+                     'the admin console carries no amounts, descriptions, payloads, credentials or error text');
+  f := (o -> 'feedback' -> 0 ->> 'id')::uuid;
+  perform public.admin_set_feedback_status(f, 'done');
+  perform pg_temp.ok((public.admin_overview() -> 'feedback' -> 0 ->> 'status') = 'done', 'the admin marks feedback done');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', true);
+
+-- Every built-in metric template compiles and runs against the seed (as the
+-- founder, since cross-table figures check the caller's permissions).
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
 do $$
 declare
   m record;
@@ -207,6 +862,7 @@ declare
 begin
   for m in select key, sql_template from public.metric_definitions where workspace_id is null loop
     q := replace(m.sql_template, ':workspace_id', '''b0000000-0000-4000-8000-000000000001''::uuid');
+    q := replace(q, ':channel',   'null::text');
     q := replace(q, ':prev_from', 'date ''2026-10-01''');
     q := replace(q, ':prev_to',   'date ''2026-10-31''');
     q := replace(q, ':from',      'date ''2026-11-01''');
@@ -218,6 +874,8 @@ begin
     end;
   end loop;
 end $$;
+
+select set_config('request.jwt.claims', '', true);
 
 -- Deleting a workspace removes all its data and nothing else.
 delete from public.workspaces where id = 'b0000000-0000-4000-8000-000000000002';

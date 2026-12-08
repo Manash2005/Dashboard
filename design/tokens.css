@@ -1,0 +1,157 @@
+/* =============================================================================
+   Founder OS design tokens. Single source of truth for color, type, space,
+   radius, elevation and motion. The web app imports this file.
+
+   Palette: "Forest". One accent (forest #1d7347); every other green is mixed
+   from it. Neutrals are green-tinted greys. Names follow the shadcn convention
+   (--background, --card, --muted, --foreground, --muted-foreground, --border,
+   --ring) so components from that ecosystem render with the brand unchanged.
+   The older names (--bg, --surface, --fg1 ...) stay as aliases.
+
+   Fonts (all SIL OFL, loaded by the app with next/font, by previews from
+   Google Fonts): Bricolage Grotesque, IBM Plex Sans, IBM Plex Mono.
+   ============================================================================= */
+
+:root {
+  /* ---------- Raw palette ---------- */
+  --forest-a: #1d7347;                                            /* the accent */
+  --forest-950: color-mix(in srgb, var(--forest-a) 46%, #000);    /* ≈ #0d3520 */
+  --forest-800: color-mix(in srgb, var(--forest-a) 76%, #000);    /* ≈ #165736 */
+  --forest-700: var(--forest-a);
+  --forest-600: color-mix(in oklab, var(--forest-a) 86%, #fff);   /* ≈ #3d8761 */
+  --forest-400: color-mix(in oklab, var(--forest-a) 60%, #fff);   /* ≈ #77ab91 */
+  --forest-100: color-mix(in oklab, var(--forest-a) 13%, #fff);   /* ≈ #e2ede7 */
+
+  --green-grey-50: #fdfdfc;
+  --green-grey-100: #f5f6f5;
+  --green-grey-200: #e9ebe9;
+  --green-grey-300: #e3e7e4;
+  --green-grey-500: #8d9a92;
+  --green-grey-600: #6c756f;
+  --green-grey-700: #646d67;
+  --green-grey-950: #131a15;
+
+  /* ---------- Semantic: light ---------- */
+  --background: var(--green-grey-200);   /* page behind the panels */
+  --muted: var(--green-grey-100);        /* sidebar, header and board panels */
+  --card: var(--green-grey-50);          /* cards sit on the muted panel */
+  --card-foreground: var(--green-grey-950);
+  --foreground: var(--green-grey-950);
+  --muted-foreground: var(--green-grey-700);
+  --faint: var(--green-grey-600);        /* meta, axis labels */
+  --hatch: var(--green-grey-500);        /* hatched "planned / pending" fills */
+  --border: var(--green-grey-300);
+  --border-strong: #cfd6d1;
+  --ring: var(--forest-600);
+
+  --primary: var(--forest-700);
+  --primary-hover: var(--forest-800);
+  --primary-strong: var(--forest-950);
+  --primary-fg: #f2f8f4;
+  --primary-tint: var(--forest-100);
+  --primary-text: var(--forest-800);     /* links and accent text on cards */
+  --line: var(--forest-950);             /* outline of ghost buttons and chips */
+
+  /* Money state. Always paired with a sign, arrow or word, never color alone. */
+  --gain: var(--forest-700);
+  --gain-tint: var(--forest-100);
+  --loss: #c23b3b;
+  --loss-tint: #fdeceb;
+  --attention: #b06d0a;
+  --attention-tint: #fdf3e2;
+  --info: #2f55c9;
+  --info-tint: #e8eefd;
+
+  /* ---------- Charts (validated for color-vision deficiency) ---------- */
+  --chart-1: #1d7347;   /* revenue, primary series */
+  --chart-2: #c4741a;   /* expenses */
+  --chart-3: #3b5bdb;
+  --chart-4: #a6457a;
+  --chart-grid: var(--green-grey-300);
+  --chart-pos: #3b5bdb; /* diverging: above zero. Blue, so it never reads as revenue */
+  --chart-neg: #c23b3b; /* diverging: below zero */
+
+  /* Aliases kept for older code. */
+  --bg: var(--background);
+  --surface: var(--card);
+  --surface-sunken: var(--muted);
+  --fg1: var(--foreground);
+  --fg2: var(--muted-foreground);
+  --fg3: var(--faint);
+
+  /* ---------- Type ---------- */
+  --font-display: var(--font-bricolage, "Bricolage Grotesque"), ui-sans-serif, system-ui, sans-serif;
+  --font-body: var(--font-plex-sans, "IBM Plex Sans"), ui-sans-serif, system-ui, sans-serif;
+  --font-code: var(--font-plex-mono, "IBM Plex Mono"), ui-monospace, Consolas, monospace;
+
+  --text-xs: 0.75rem;     /* 12 */
+  --text-sm: 0.8125rem;   /* 13: tables */
+  --text-base: 0.9375rem; /* 15 */
+  --text-lg: 1.125rem;    /* 18: card titles */
+  --text-xl: 1.5rem;      /* 24 */
+  --text-2xl: 2.25rem;    /* 36: page titles */
+  --text-3xl: 3rem;       /* 48: hero figures */
+
+  /* ---------- Space (4px grid) ---------- */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-12: 48px;
+  --s-16: 64px;
+
+  /* ---------- Shape, elevation, motion ---------- */
+  --radius-control: 12px;  /* inputs */
+  --radius-card: 20px;     /* cards */
+  --radius-panel: 26px;    /* sidebar, header, board */
+  --radius-pill: 999px;    /* buttons, chips, segmented controls */
+  --shadow-card: 0 1px 2px rgb(19 26 21 / 0.04), 0 8px 24px -12px rgb(19 26 21 / 0.10);
+  --shadow-pop: 0 0 0 1px var(--border), 0 24px 60px -20px rgb(19 26 21 / 0.35);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 200ms;
+  color-scheme: light;
+}
+
+/* ---------- Dark theme: its own steps, not an inversion ---------- */
+:root[data-theme="dark"],
+.theme-dark {
+  --background: #0a0e0b;
+  --muted: #111712;
+  --card: #172019;
+  --card-foreground: #e7eee9;
+  --foreground: #e7eee9;
+  --muted-foreground: #9ba69f;
+  --faint: #8d9891;
+  --hatch: #5f6d65;
+  --border: #243029;
+  --border-strong: #33423a;
+  --ring: var(--forest-400);
+  --primary: var(--forest-600);
+  --primary-hover: var(--forest-700);
+  --primary-strong: var(--forest-950);
+  --primary-fg: #f2f8f4;
+  --primary-tint: color-mix(in oklab, var(--forest-a) 24%, #172019);
+  --primary-text: var(--forest-400);
+  --line: color-mix(in oklab, var(--forest-400) 60%, transparent);
+  --gain: var(--forest-400);
+  --gain-tint: color-mix(in oklab, var(--forest-a) 24%, #172019);
+  --loss: #f39191;
+  --loss-tint: rgb(243 145 145 / 0.12);
+  --attention: #f0b45a;
+  --attention-tint: rgb(240 180 90 / 0.12);
+  --info: #9db3ff;
+  --info-tint: rgb(157 179 255 / 0.13);
+  --chart-1: #3f9a6c;
+  --chart-2: #c8822a;
+  --chart-3: #6f8cf0;
+  --chart-4: #d06aa0;
+  --chart-grid: #243029;
+  --chart-pos: #7f97f0;
+  --chart-neg: #e0605a;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 14px 30px -16px rgb(0 0 0 / 0.7);
+  --shadow-pop: 0 0 0 1px var(--border), 0 24px 60px -20px rgb(0 0 0 / 0.8);
+  color-scheme: dark;
+}
