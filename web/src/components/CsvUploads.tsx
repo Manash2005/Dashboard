@@ -61,12 +61,12 @@ export function CsvUploads() {
     ]);
     if (files.error) throw new Error(files.error.message);
     if (imports.error) throw new Error(imports.error.message);
-    const stats = new Map<string, { rows?: number; columns?: number }>();
-    for (const i of (imports.data ?? []) as { raw_file_id: string; stats: { rows?: number; columns?: number } | null }[]) {
+    const stats = new Map<string, { rows_read?: number; columns?: number }>();
+    for (const i of (imports.data ?? []) as { raw_file_id: string; stats: { rows_read?: number; columns?: number } | null }[]) {
       if (!stats.has(i.raw_file_id) && i.stats) stats.set(i.raw_file_id, i.stats);
     }
     return ((files.data ?? []) as Omit<Upload, "rows" | "columns">[]).map((f) => ({
-      ...f, rows: stats.get(f.id)?.rows ?? null, columns: stats.get(f.id)?.columns ?? null,
+      ...f, rows: stats.get(f.id)?.rows_read ?? null, columns: stats.get(f.id)?.columns ?? null,
     }));
   }, { keep: true });
 
@@ -118,7 +118,7 @@ export function CsvUploads() {
 
       const imp = await db.from("imports").insert({
         workspace_id: workspaceId, raw_file_id: id, status: "uploaded", created_by: userId,
-        stats: { rows: parsed.rows.length, columns: parsed.header.length },
+        stats: { rows_read: parsed.rows.length, columns: parsed.header.length },
       });
       // the file itself is saved; a missing row count is not worth failing the upload over
       if (imp.error) console.warn("import record not saved:", imp.error.message);

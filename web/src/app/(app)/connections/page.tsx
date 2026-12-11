@@ -282,7 +282,7 @@ function ConnectionsPage() {
           <CardTitle>Connecting Razorpay</CardTitle>
           <ol className="mt-3 space-y-3 text-sm text-fg2">
             {[
-              "In Razorpay, open Account & Settings → API Keys and generate a key (or use the one you have).",
+              "In Razorpay, open Account & Settings → API Keys. Use the key you already have; generating a new one replaces the old key everywhere it is used.",
               "Paste the Key ID and Key Secret here. Founder OS checks them with Razorpay before saving.",
               "Settlements sync within 5 minutes, then every 6 hours. Razorpay's fees land on the P&L's payment gateway line.",
             ].map((t, i) => (
