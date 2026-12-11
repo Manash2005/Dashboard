@@ -5,6 +5,8 @@ import { Check, Loader2, Plug, RefreshCw, Store } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Card, CardTitle, Note, Page, PageHead } from "@/components/kit";
+import { CsvUploads } from "@/components/CsvUploads";
+import { RazorpayCard, type RazorpaySource } from "@/components/RazorpayCard";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { normalizeShop } from "@/lib/shopify";
 import { supabase } from "@/lib/supabase";
@@ -13,7 +15,7 @@ import { useLoad } from "@/lib/useLoad";
 
 type Source = SyncSource & {
   display_name: string;
-  config: (SyncSource["config"] & { shop?: string; connected_via?: string }) | null;
+  config: (SyncSource["config"] & { shop?: string; connected_via?: string; key_id?: string; mode?: string }) | null;
 };
 
 const DOT: Record<SyncView["tone"], string> = {
@@ -95,7 +97,11 @@ function ConnectionsPage() {
 
   const shopify = sources?.data?.find((s) => s.kind === "shopify" && s.config?.connected_via === "oauth") ?? null;
   const shopifyLive = shopify && shopify.status !== "disconnected" && !shopify.config?.reauth_required;
-  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id);
+  // the workspace's Razorpay source: the one connected in the app, else any (e.g. loaded from CSV)
+  const razorpayAll = (sources?.data ?? []).filter((s) => s.kind === "razorpay");
+  const razorpay = razorpayAll.find((s) => s.status !== "disconnected" && s.config?.key_id)
+    ?? razorpayAll.find((s) => s.config?.connected_via === "api_key") ?? null;
+  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id && s.id !== razorpay?.id);
 
   // while a sync is queued or running, refresh every few seconds so the page shows it finish
   const views = (sources?.data ?? []).map(view);
@@ -267,6 +273,28 @@ function ConnectionsPage() {
         </Card>
       </div>
 
+      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <RazorpayCard workspaceId={workspaceId} source={razorpay as RazorpaySource | null} canManage={canManage}
+          loading={!sources}
+          syncLine={razorpay && <SyncLine s={razorpay} view={view(razorpay)} canManage={canManage} onSync={requestSync} pending={syncing === razorpay.id} />}
+          onChanged={(text) => { setFlash(text); setVersion((v) => v + 1); }} />
+        <Card label="Razorpay setup">
+          <CardTitle>Connecting Razorpay</CardTitle>
+          <ol className="mt-3 space-y-3 text-sm text-fg2">
+            {[
+              "In Razorpay, open Account & Settings → API Keys and generate a key (or use the one you have).",
+              "Paste the Key ID and Key Secret here. Founder OS checks them with Razorpay before saving.",
+              "Settlements sync within 5 minutes, then every 6 hours. Razorpay's fees land on the P&L's payment gateway line.",
+            ].map((t, i) => (
+              <li key={i} className="flex gap-3">
+                <span className="grid h-6 w-6 flex-none place-items-center rounded-full bg-primary-tint text-xs font-semibold text-primary-text">{i + 1}</span>
+                <span>{t}</span>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      </div>
+
       {sources?.error && <div className="mt-5"><Note tone="error">Could not load your sources: {sources.error}</Note></div>}
       {syncError && <div className="mt-5"><Note tone="error">{syncError}</Note></div>}
 
@@ -286,6 +314,8 @@ function ConnectionsPage() {
           </ul>
         </section>
       )}
+
+      <CsvUploads />
     </Page>
   );
 }

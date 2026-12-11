@@ -7,8 +7,10 @@ import { X } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { E_OUT } from "./kit";
 
-export function Sheet({ open, onClose, title, sub, children }: {
+export function Sheet({ open, onClose, title, sub, children, wide }: {
   open: boolean;
+  /** a wider panel, for tables */
+  wide?: boolean;
   onClose: () => void;
   title: string;
   sub?: string;
@@ -26,7 +28,7 @@ export function Sheet({ open, onClose, title, sub, children }: {
   return (
     <dialog ref={ref} aria-labelledby={id} onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="m-auto max-h-[calc(100dvh-24px)] w-[min(560px,calc(100vw-24px))] overflow-visible bg-transparent p-0 text-fg1 backdrop:bg-[rgb(8_18_12/0.5)] backdrop:backdrop-blur-[2px]">
+      className={`m-auto max-h-[calc(100dvh-24px)] ${wide ? "w-[min(1100px,calc(100vw-24px))]" : "w-[min(560px,calc(100vw-24px))]"} overflow-visible bg-transparent p-0 text-fg1 backdrop:bg-[rgb(8_18_12/0.5)] backdrop:backdrop-blur-[2px]`}>
       {open && (
         <motion.div initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.45, ease: E_OUT }}
