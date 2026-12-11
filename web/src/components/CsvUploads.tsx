@@ -137,7 +137,10 @@ export function CsvUploads() {
     setViewing({ upload: u });
     const { data, error } = await supabase().storage.from("raw-files").download(u.storage_path);
     if (error || !data) {
-      setViewing({ upload: u, error: `Could not open the file: ${error?.message ?? "not found"}` });
+      const missing = !error || /not found/i.test(error.message);
+      setViewing({ upload: u, error: missing
+        ? "The stored copy of this file could not be found, so it cannot be shown."
+        : `Could not open the file: ${error.message}` });
       return;
     }
     const csv = parseCsv(await data.text());
@@ -191,12 +194,12 @@ export function CsvUploads() {
         </div>
       ) : (
         <div className="thin-scroll overflow-x-auto rounded-[20px] bg-surface shadow-card">
-          <table className="w-full min-w-[560px] text-sm">
+          <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-fg3">
                 <th className="px-5 py-3.5 font-medium">File</th>
                 <th className="px-5 py-3.5 text-right font-medium">Rows</th>
-                <th className="px-5 py-3.5 text-right font-medium">Size</th>
+                <th className="hidden px-5 py-3.5 text-right font-medium sm:table-cell">Size</th>
                 <th className="px-5 py-3.5 font-medium">Uploaded</th>
               </tr>
             </thead>
@@ -212,8 +215,8 @@ export function CsvUploads() {
                     </button>
                   </td>
                   <td className="px-5 py-3 text-right tabular-nums text-fg2">{u.rows?.toLocaleString("en-IN") ?? "–"}</td>
-                  <td className="px-5 py-3 text-right tabular-nums text-fg2">{fileSize(u.size_bytes)}</td>
-                  <td className="px-5 py-3 text-fg2" title={new Date(u.created_at).toLocaleString("en-IN")}>{ago(u.created_at)}</td>
+                  <td className="hidden px-5 py-3 text-right tabular-nums text-fg2 sm:table-cell">{fileSize(u.size_bytes)}</td>
+                  <td className="whitespace-nowrap px-5 py-3 text-fg2" title={new Date(u.created_at).toLocaleString("en-IN")}>{ago(u.created_at)}</td>
                 </tr>
               ))}
             </tbody>
