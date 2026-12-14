@@ -113,6 +113,6 @@ export function bearerOf(req: Request): string {
 
 export function errorResponse(e: unknown): Response {
   if (e instanceof OAuthError) return Response.json({ error: e.message }, { status: e.status });
-  console.error("connect failed:", e instanceof Error ? e.name : "unknown error");
+  console.error("shopify connect failed:", e instanceof Error ? e.name : "unknown error");
   return Response.json({ error: "Something went wrong while connecting. Try again." }, { status: 500 });
 }
