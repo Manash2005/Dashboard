@@ -5,7 +5,7 @@ import { CalendarClock, ReceiptText } from "lucide-react";
 import Link from "next/link";
 import { useId } from "react";
 import type { DashboardData, Payment } from "@/lib/dashboard";
-import { addMonths, dayLabel, money, moneyExact, moneyShort, monthLabel, percent } from "@/lib/format";
+import { addMonths, currentMonth, dayLabel, money, moneyExact, moneyShort, monthLabel, percent } from "@/lib/format";
 import type { Tile } from "@/lib/overview";
 import { Card, CardTitle, cardV, CornerLink, E_INOUT, rowV } from "./kit";
 import { StatTile } from "./StatTile";
@@ -98,7 +98,7 @@ function CodCard({ tile, style }: { tile: Tile; style?: React.CSSProperties }) {
 }
 
 /** Semicircle filled to the share of shipments that came back. The share is the metric's own value. */
-function RtoGauge({ tile, style }: { tile: Tile; style?: React.CSSProperties }) {
+function RtoGauge({ tile, style, since }: { tile: Tile; style?: React.CSSProperties; since?: string }) {
   const raw = useId();
   const pid = `hatch-${raw.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const share = Math.min(100, Math.max(0, tile.value * 100));
@@ -131,7 +131,7 @@ function RtoGauge({ tile, style }: { tile: Tile; style?: React.CSSProperties }) 
         <li className="inline-flex items-center gap-2"><span aria-hidden="true" className="h-4 w-4 rounded-full bg-loss" />Returned</li>
         <li className="inline-flex items-center gap-2"><span aria-hidden="true" className="hatch h-4 w-4 rounded-full" />Delivered or in transit</li>
       </ul>
-      {tile.previous !== null && <p className="mt-3 text-center text-xs text-fg3">{percent(tile.previous)} the month before</p>}
+      {tile.previous !== null && <p className="mt-3 text-center text-xs text-fg3">{percent(tile.previous)} {since ? `in ${since}` : "the month before"}</p>}
     </Card>
   );
 }
@@ -139,6 +139,8 @@ function RtoGauge({ tile, style }: { tile: Tile; style?: React.CSSProperties }) 
 export function DashboardView({ data, month }: { data: DashboardData; month: string }) {
   const { finance, logistics } = data;
   const previous = addMonths(month, -1);
+  // This month so far is compared with all of last month: say so, e.g. "Nov 26 (full month)".
+  const since = month === currentMonth() ? `${monthLabel(previous, "short")} (full month)` : undefined;
   const area = (a: string) => ({ gridArea: a });
   const cod = logistics?.tiles.find((t) => t.key === "cod_pending");
   const rto = logistics?.tiles.find((t) => t.key === "rto_rate");
@@ -148,13 +150,13 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
     return (
       <div className="dash-grid">
         {finance.tiles.map((t, i) => (
-          <StatTile key={t.key} tile={t} previousMonth={previous} hero={i === 0} href="/analytics" area={`s${i + 1}`} />
+          <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" area={`s${i + 1}`} />
         ))}
         <RevenueBars data={finance.revenue} label={finance.revenueLabel} month={month} style={area("an")} />
         <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} style={area("re")} />
         <Payments payments={finance.payments} style={area("pr")} />
         <CodCard tile={cod} style={area("tr")} />
-        <RtoGauge tile={rto} style={area("pg")} />
+        <RtoGauge tile={rto} style={area("pg")} since={since} />
       </div>
     );
   }
@@ -165,7 +167,7 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
       {finance && (
         <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 md:col-span-2 xl:col-span-3 xl:grid-cols-4">
-            {finance.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} hero={i === 0} href="/analytics" />)}
+            {finance.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" />)}
           </div>
           <RevenueBars data={finance.revenue} label={finance.revenueLabel} month={month} />
           <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} />
@@ -176,10 +178,10 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
         <>
           {!finance && (
             <div className="grid grid-cols-2 gap-3 sm:gap-4 md:col-span-2 xl:col-span-3 xl:grid-cols-3">
-              {logistics.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} hero={i === 0} href="/analytics" />)}
+              {logistics.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" />)}
             </div>
           )}
-          {rto && <RtoGauge tile={rto} />}
+          {rto && <RtoGauge tile={rto} since={since} />}
           {cod && finance && <CodCard tile={cod} />}
         </>
       )}

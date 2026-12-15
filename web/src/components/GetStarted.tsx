@@ -24,7 +24,7 @@ export function GetStarted({ workspaceId, canConnect }: { workspaceId: string; c
         <h2 id="get-started-h" className="font-semibold">Connect your store to fill this in</h2>
         <p className="mt-0.5 text-sm text-fg2">
           {canConnect
-            ? "Nothing is connected yet, so the numbers below are empty. Connect Shopify and your orders start flowing in."
+            ? "Nothing is connected yet, so sales figures stay at zero; costs you add on Transactions still count. Connect Shopify and your orders start flowing in."
             : "Nothing is connected yet. Ask a founder to connect the store."}
         </p>
       </div>

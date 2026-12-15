@@ -1,8 +1,8 @@
 "use client";
 
 import { Lock } from "lucide-react";
-import { useState } from "react";
-import { dayLabel, moneyExact } from "@/lib/format";
+import { useRef, useState } from "react";
+import { dayLabel, earliestEntryDate, moneyExact } from "@/lib/format";
 import {
   EXPENSE_TYPES, addExpense, addSubCategory, categoryGroups, deleteTransaction, parseRupees, rupeesText,
   todayIST, updateTransaction, type Category, type ExpenseType, type LedgerRefs,
@@ -33,6 +33,33 @@ function VendorInput({ refs, value, onChange, id }: { refs: LedgerRefs; value: s
       <datalist id={id}>{refs.vendors.map((v) => <option key={v.id} value={v.name} />)}</datalist>
     </>
   );
+}
+
+/**
+ * Lets a save run once at a time. The busy flag disables the button only after the next render,
+ * so a quick double click would otherwise send the same expense twice.
+ */
+function useLock() {
+  const held = useRef(false);
+  return {
+    take: () => (held.current ? false : (held.current = true)),
+    release: () => { held.current = false; },
+  };
+}
+
+/** What is wrong with an amount parseRupees refused. */
+function amountProblem(text: string): string {
+  if (/\.\d{3,}\s*$/.test(text.trim())) return "Use at most two digits after the decimal point (paise).";
+  if (/^\s*-/.test(text)) return "Enter the amount without a minus sign: an expense is always money out.";
+  return "Enter the amount in rupees, for example 1250 or 1,250.50.";
+}
+
+/** Null when the date can be used, else what to fix. Same rule for adding and editing. */
+function dateProblem(date: string): string | null {
+  if (!date) return "Pick the date the money was spent.";
+  if (date > todayIST()) return "Pick the date the money was spent (today or earlier).";
+  if (date < earliestEntryDate()) return `Pick a date from ${dayLabel(earliestEntryDate())} onwards.`;
+  return null;
 }
 
 function Problem({ text }: { text: string | null }) {
@@ -74,6 +101,7 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs }: {
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const lock = useLock();
 
   const spec = EXPENSE_TYPES.find((t) => t.id === type)!;
   const groups = categoryGroups(refs.categories, spec.roots);
@@ -82,11 +110,13 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs }: {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const amountMinor = parseRupees(amount);
-    if (!amountMinor) return setProblem("Enter the amount in rupees, for example 1250 or 1,250.50.");
-    if (!date || date > todayIST()) return setProblem("Pick the date the money was spent (today or earlier).");
+    if (!amountMinor) return setProblem(amountProblem(amount));
+    const badDate = dateProblem(date);
+    if (badDate) return setProblem(badDate);
     if (!categoryId) return setProblem("Choose a category.");
     if (categoryId === NEW && !newCategory.trim()) return setProblem("Name the new category.");
     if (!description.trim()) return setProblem("Say what the expense was for.");
+    if (!lock.take()) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -98,6 +128,7 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs }: {
     } catch (err) {
       setProblem((err as Error).message);
       setBusy(false);
+      lock.release();
     }
   };
 
@@ -120,7 +151,7 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs }: {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Date">
-          <input className="field" type="date" value={date} max={todayIST()} onChange={(e) => setDate(e.target.value)} required />
+          <input className="field" type="date" value={date} min={earliestEntryDate()} max={todayIST()} onChange={(e) => setDate(e.target.value)} required />
         </Field>
         <Field label="Amount (₹)">
           <input className="field tabular-nums" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
@@ -181,7 +212,7 @@ const SOURCE: Record<string, string> = { import: "a bank import", connector: "a 
 export function EditDialog({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
   row: TransactionRow | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (occurredOn: string) => void;
   onDelete: (row: TransactionRow) => void;
   workspaceId: string;
   refs: LedgerRefs;
@@ -197,7 +228,7 @@ export function EditDialog({ row, onClose, onSaved, onDelete, workspaceId, refs 
 function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
   row: TransactionRow;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (occurredOn: string) => void;
   onDelete: (row: TransactionRow) => void;
   workspaceId: string;
   refs: LedgerRefs;
@@ -211,6 +242,7 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
   const [notes, setNotes] = useState(row.notes ?? "");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const lock = useLock();
   const groups = categoryGroups(refs.categories);
   const unconfirmed = row.category_status === "suggested" || row.category_status === "uncategorized";
 
@@ -219,9 +251,12 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
     let amountMinor: number | undefined;
     if (!locked) {
       amountMinor = parseRupees(amount) ?? undefined;
-      if (!amountMinor) return setProblem("Enter the amount in rupees, for example 1250 or 1,250.50.");
-      if (!date) return setProblem("Pick a date.");
+      if (!amountMinor) return setProblem(amountProblem(amount));
+      const badDate = date === row.occurred_on ? null : dateProblem(date);
+      if (badDate) return setProblem(badDate);
     }
+    if (row.created_via === "manual" && !description.trim()) return setProblem("Say what the expense was for.");
+    if (!lock.take()) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -232,10 +267,11 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
         confirmCategory: !!categoryId && (categoryId !== row.category_id || unconfirmed),
         vendor, description, notes,
       });
-      onSaved();
+      onSaved(locked ? row.occurred_on : date);
     } catch (err) {
       setProblem((err as Error).message);
       setBusy(false);
+      lock.release();
     }
   };
 
@@ -257,7 +293,7 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs }: {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Date">
-            <input className="field" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <input className="field" type="date" value={date} min={earliestEntryDate()} max={todayIST()} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Amount (₹)">
             <input className="field tabular-nums" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoComplete="off" />
@@ -301,9 +337,10 @@ export function DeleteDialog({ row, onClose, onDeleted, workspaceId }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const lock = useLock();
   const close = () => { setProblem(null); setBusy(false); onClose(); };
   const confirm = async () => {
-    if (!row) return;
+    if (!row || !lock.take()) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -313,6 +350,8 @@ export function DeleteDialog({ row, onClose, onDeleted, workspaceId }: {
     } catch (err) {
       setProblem((err as Error).message);
       setBusy(false);
+    } finally {
+      lock.release();
     }
   };
   return (

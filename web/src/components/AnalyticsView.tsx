@@ -7,7 +7,7 @@
 import { motion } from "motion/react";
 import type { AnalyticsData, Pnl, Settled } from "@/lib/analytics";
 import { money, moneyShort, monthLabel, percent } from "@/lib/format";
-import { CHANNELS, rangeLabel, wholeMonths } from "@/lib/period";
+import { CHANNELS, compareLabel, rangeLabel, wholeMonths } from "@/lib/period";
 import { cardV } from "./kit";
 import { StatTile } from "./StatTile";
 import { ChartCard, Delta, HBars, MonthBars } from "./viz";
@@ -38,9 +38,15 @@ const CHANNEL_NAME = Object.fromEntries(CHANNELS.map((c) => [c.id, c.label])) as
 const COURIER = (c: string) => ({ shadowfax: "Shadowfax", delhivery: "Delhivery", velocity: "Velocity" } as Record<string, string>)[c] ?? c;
 
 const pctOf = (v: number, base: number) => (base ? percent(v / base) : "—");
-const isEmpty = (p: Pnl | null | undefined) => !p || ((p.gmv ?? 0) === 0 && (p.orders ?? 0) === 0);
+/** A P&L amount as the statement shows it: deductions with a minus sign, in both columns. */
+const lineAmount = (kind: string, v: number) => (kind === "less" && v !== 0 ? `−${moneyShort(Math.abs(v))}` : moneyShort(v));
+
+/** No figures at all. Costs entered by hand count, so a month with expenses but no orders is not empty. */
+const isEmpty = (p: Pnl | null | undefined) => !p || Object.values(p).every((v) => (v ?? 0) === 0);
 /** Says so when a comparison was asked for and that period has no data. */
-const noCompare = (data: AnalyticsData, then: unknown) => (data.comp && !then ? ` · no data for ${rangeLabel(data.comp)}` : "");
+/** The comparison period's name, marked "(full month)" while the period itself is month to date. */
+const compName = (data: AnalyticsData) => (data.comp ? compareLabel(data.range, data.comp) : undefined);
+const noCompare = (data: AnalyticsData, then: unknown) => (data.comp && !then ? ` · no data for ${compName(data)}` : "");
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -77,7 +83,7 @@ function Statement({ now, then, data, className }: { now: Pnl; then: Pnl | null;
   const lines = LINES.filter((l) => l.key in now);
   const net = now.net_revenue ?? 0;
   const top = Math.max(1, Math.abs(now.gmv ?? 0));
-  const cmpName = data.comp ? rangeLabel(data.comp) : "";
+  const cmpName = compName(data) ?? "";
   const showThen = !!then && !isEmpty(then);
   const ch = data.channel;
   return (
@@ -116,13 +122,13 @@ function Statement({ now, then, data, className }: { now: Pnl; then: Pnl | null;
                   </td>
                   <td className={`py-2 pr-3 text-right whitespace-nowrap ${strong ? "font-semibold" : ""} ${neg ? "text-loss" : ""}`}
                     title={money(v)}>
-                    {l.kind === "less" && v !== 0 ? `−${moneyShort(Math.abs(v))}` : moneyShort(v)}
+                    {lineAmount(l.kind, v)}
                   </td>
                   <td className="py-2 pr-3 text-right text-fg2">{l.key === "gmv" ? "" : pctOf(v, net)}</td>
                   {showThen && (
                     <td className="py-2 text-right whitespace-nowrap">
                       <span className="inline-flex items-baseline gap-2">
-                        <span className="text-fg2">{moneyShort(then![l.key] ?? 0)}</span>
+                        <span className="text-fg2">{lineAmount(l.kind, then![l.key] ?? 0)}</span>
                         <span className="inline-block w-14 text-left"><Delta now={v} then={then![l.key] ?? 0} higherIsBetter={l.kind !== "less"} /></span>
                       </span>
                     </td>
@@ -136,7 +142,7 @@ function Statement({ now, then, data, className }: { now: Pnl; then: Pnl | null;
       <p className="mt-3 text-xs text-fg3">
         GMV is order value before discounts, including GST, for orders placed in the period. Shipping charged to customers is not included.
         {ch !== "all" && " Costs below CM1 are not split by channel, so a channel's statement stops at CM1."}
-        {then && isEmpty(then) && ` No orders in ${cmpName} to compare with.`}
+        {then && isEmpty(then) && ` Nothing in ${cmpName} to compare with.`}
       </p>
     </ChartCard>
   );
@@ -168,7 +174,7 @@ function UnitEconomics({ now, then, data }: { now: Pnl; then: Pnl | null; data: 
 // ------------------------------------------------------------------ channels
 function Channels({ rows, data }: { rows: NonNullable<AnalyticsData["channels"]>["data"]; data: AnalyticsData }) {
   const list = (rows ?? []).map((r) => ({ ...r, net: r.now.net_revenue ?? 0 })).sort((a, b) => b.net - a.net);
-  const cmpName = data.comp ? rangeLabel(data.comp) : undefined;
+  const cmpName = compName(data);
   return (
     <ChartCard title="Sales channels" sub={`Net revenue · ${rangeLabel(data.range)}${noCompare(data, list.some((r) => r.then))}`}
       table={{
@@ -240,7 +246,7 @@ function Trend({ data, line, title }: { data: AnalyticsData; line: string; title
 export function AnalyticsView({ data }: { data: AnalyticsData }) {
   const ch = data.channel;
   const tag = ch !== "all" ? "All channels" : undefined;
-  const cmpName = data.comp ? rangeLabel(data.comp) : undefined;
+  const cmpName = compName(data);
   const pnl = data.pnl;
 
   if (!pnl && !data.costs && !data.marketing && !data.couriers && !data.checkout) {

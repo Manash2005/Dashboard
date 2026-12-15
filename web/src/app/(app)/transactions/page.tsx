@@ -9,7 +9,7 @@ import { DeleteDialog, EditDialog, ExpenseDialog } from "@/components/LedgerDial
 import { MonthSelect } from "@/components/MonthSelect";
 import { TRANSACTION_COLUMNS, TransactionsTable, type TransactionRow } from "@/components/TransactionsTable";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
-import { lastCompletedMonth, monthEnd, monthLabel, recentMonths } from "@/lib/format";
+import { MONTHS_SHOWN, currentMonth, monthEnd, monthLabel, recentMonths } from "@/lib/format";
 import { loadLedgerRefs } from "@/lib/ledger";
 import { supabase } from "@/lib/supabase";
 import { useLoad } from "@/lib/useLoad";
@@ -21,12 +21,19 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 const PAGE = 25;
+const LAST_MONTH_KEY = "transactions.month";
 
 function Transactions() {
   const { workspaceId, userId, permissions } = useWorkspace();
   const params = useSearchParams();
   const [view, setView] = useState<View>(() => VIEWS.find((v) => v.id === params.get("view"))?.id ?? "all");
-  const [month, setMonth] = useState(() => recentMonths().find((m) => m === params.get("month")) ?? lastCompletedMonth());
+  // Opens on the month the address names, else the one last viewed in this browser tab (so coming
+  // back from Analytics keeps a back-dated expense in view), else this month, where today's land.
+  const [month, setMonth] = useState(() => {
+    const months = recentMonths(MONTHS_SHOWN);
+    const remembered = typeof window === "undefined" ? null : sessionStorage.getItem(LAST_MONTH_KEY);
+    return months.find((m) => m === params.get("month")) ?? months.find((m) => m === remembered) ?? currentMonth();
+  });
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
@@ -36,6 +43,8 @@ function Transactions() {
   const [flash, setFlash] = useState<string | null>(null);
   const allowed = permissions.has("finance.read");
   const canWrite = permissions.has("finance.write");
+
+  useEffect(() => { sessionStorage.setItem(LAST_MONTH_KEY, month); }, [month]);
 
   // Keep the address in step with the filters, so a reload or a shared link opens the same view.
   useEffect(() => {
@@ -83,6 +92,12 @@ function Transactions() {
     setVersion((v) => v + 1);
     setFlash(message);
   };
+  /** After a save, show the month the line is now in, so it never seems to vanish. */
+  const showMonthOf = (day: string) => {
+    const m = `${day.slice(0, 7)}-01`;
+    if (m !== month && recentMonths(MONTHS_SHOWN).includes(m)) changeFilter(() => setMonth(m));
+    return m;
+  };
   const ready = refs?.data ?? null;
 
   return (
@@ -99,7 +114,7 @@ function Transactions() {
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Segmented<View> label="View" value={view} onChange={(v) => changeFilter(() => setView(v))}
           options={VIEWS.map((v) => ({ id: v.id, label: v.label }))} />
-        <input className="field min-w-0 flex-1 rounded-full bg-surface shadow-card sm:max-w-xs" type="search"
+        <input className="field min-w-[12rem] flex-1 rounded-full bg-surface shadow-card sm:max-w-xs" type="search"
           placeholder="Search description" aria-label="Search description"
           value={search} onChange={(e) => changeFilter(() => setSearch(e.target.value))} />
       </div>
@@ -134,12 +149,15 @@ function Transactions() {
           <ExpenseDialog open={adding} onClose={() => setAdding(false)} workspaceId={workspaceId} userId={userId} refs={ready}
             onSaved={(day) => {
               setAdding(false);
-              const m = `${day.slice(0, 7)}-01`;
-              if (m !== month && recentMonths().includes(m)) changeFilter(() => setMonth(m));
-              refresh(`Expense added to ${monthLabel(m)}.`);
+              refresh(`Expense added to ${monthLabel(showMonthOf(day))}.`);
             }} />
           <EditDialog row={editing} onClose={() => setEditing(null)} workspaceId={workspaceId} refs={ready}
-            onSaved={() => { setEditing(null); refresh("Changes saved."); }}
+            onSaved={(day) => {
+              const moved = editing && day.slice(0, 7) !== editing.occurred_on.slice(0, 7);
+              setEditing(null);
+              const m = showMonthOf(day);
+              refresh(moved ? `Changes saved. It is now in ${monthLabel(m)}.` : "Changes saved.");
+            }}
             onDelete={(row) => { setEditing(null); setDeleting(row); }} />
           <DeleteDialog row={deleting} onClose={() => setDeleting(null)} workspaceId={workspaceId}
             onDeleted={() => { setDeleting(null); refresh("Transaction deleted."); }} />

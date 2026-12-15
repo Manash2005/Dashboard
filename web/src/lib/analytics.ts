@@ -55,6 +55,8 @@ async function pnlMonthly(ws: string, r: Range, channel: Channel): Promise<Month
 }
 
 const noOrders = (p: Pnl) => (p.gmv ?? 0) === 0 && (p.orders ?? 0) === 0;
+/** No figure at all: no orders and no costs (hand-entered costs count). */
+const noFigures = (p: Pnl) => Object.values(p).every((v) => v === 0);
 
 async function settle<T>(p: Promise<T>): Promise<Settled<T>> {
   try {
@@ -98,7 +100,7 @@ export async function loadAnalytics(ws: string, permissions: Set<string>, f: Fil
   const [pnlR, monthly, channels, costs, marketing, checkout, couriers, cash] = await Promise.all([
     pnlAllowed ? settle(pair((r) => pnl(ws, r, ch), range, comp)) : null,
     pnlAllowed ? settle(Promise.all([pnlMonthly(ws, trend, ch), compTrend ? pnlMonthly(ws, compTrend, ch) : null])
-      .then(([now, then]) => ({ now, then: then && then.every((m) => noOrders(m.lines)) ? null : then }))) : null,
+      .then(([now, then]) => ({ now, then: then && then.every((m) => noFigures(m.lines)) ? null : then }))) : null,
     pnlAllowed && ch === "all"
       ? settle(Promise.all((["shopify", "amazon", "b2b", "offline"] as const).map(async (id) => {
           const p = await pair((r) => pnl(ws, r, id), range, comp, noOrders);
