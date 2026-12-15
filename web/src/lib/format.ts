@@ -33,11 +33,22 @@ export function monthEnd(monthStart: string): string {
   const d = utc(monthStart);
   return iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)));
 }
-/** The month most likely being closed: the last completed one. */
-export function lastCompletedMonth(today = new Date()): string {
-  return iso(new Date(Date.UTC(today.getFullYear(), today.getMonth() - 1, 1)));
-}
-export function recentMonths(count = 12, today = new Date()): string[] {
-  const current = iso(new Date(Date.UTC(today.getFullYear(), today.getMonth(), 1)));
+/** Today in India ("2026-12-15"): the calendar the ledger, the P&L and the date pickers use. */
+export const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+/** The month under way in India: where an expense entered today lands. Pages open on it. */
+export const currentMonth = (today = todayIST()) => `${today.slice(0, 7)}-01`;
+
+/** The last completed month, for "last 3/6/12 months" which count whole months only. */
+export const lastCompletedMonth = (today = todayIST()) => addMonths(currentMonth(today), -1);
+
+/** This month first, then the ones before it. */
+export function recentMonths(count = 12, today = todayIST()): string[] {
+  const current = currentMonth(today);
   return Array.from({ length: count }, (_, i) => addMonths(current, -i));
 }
+
+/** How far back the month pickers go (this month and the 23 before it, about two financial years). */
+export const MONTHS_SHOWN = 24;
+/** The earliest date an expense can be entered for: the first day of the oldest month the pickers show. */
+export const earliestEntryDate = () => recentMonths(MONTHS_SHOWN).at(-1)!;

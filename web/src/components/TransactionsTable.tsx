@@ -44,13 +44,16 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim }: {
   return (
     <motion.div variants={cardV}
       className={`thin-scroll overflow-x-auto rounded-[20px] bg-surface shadow-card transition-opacity duration-300 ${dim ? "opacity-60" : ""}`}>
-      <table className="w-full min-w-[760px] text-sm">
+      <table className="w-full text-sm md:min-w-[680px]">
         <thead>
           <tr className="text-left text-fg3">
-            {["Date", "Description", "Category", "Vendor", "Reconciliation"].map((h) => (
-              <th key={h} className="px-5 py-3.5 font-medium">{h}</th>
+            <th className="px-4 py-3.5 font-medium">Date</th>
+            <th className="px-4 py-3.5 font-medium">Description</th>
+            {/* On phones these fold into the description cell, so the amount is never off-screen. */}
+            {["Category", "Vendor", "Reconciliation"].map((h) => (
+              <th key={h} className="hidden px-4 py-3.5 font-medium md:table-cell">{h}</th>
             ))}
-            <th className="px-5 py-3.5 text-right font-medium">Amount</th>
+            <th className="hidden px-4 py-3.5 text-right font-medium md:table-cell">Amount</th>
             {actions && <th className="sticky right-0 bg-surface px-3 py-3.5"><span className="sr-only">Actions</span></th>}
           </tr>
         </thead>
@@ -60,26 +63,33 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim }: {
               ? MANUAL_RECON : RECON[r.reconciliation_status];
             const categorised = r.category_status === "rule" || r.category_status === "confirmed";
             const name = r.description ?? "transaction";
+            const amount = `${r.direction === "in" ? "+" : "-"}${moneyExact(r.amount_minor)}`;
             return (
               <tr key={r.id} className="group border-t border-line">
-                <td className="px-5 py-3 whitespace-nowrap tabular-nums">{dayLabel(r.occurred_on)}</td>
-                <td className="px-5 py-3">
+                <td className="px-4 py-3 whitespace-nowrap tabular-nums">{dayLabel(r.occurred_on)}</td>
+                <td className="px-4 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>{r.description ?? "No description"}</span>
                     {r.created_via === "manual" && <span className="pill bg-primary-tint text-primary-text">Added in app</span>}
                   </div>
                   {r.external_ref && <div className="font-mono text-xs text-fg3">{r.external_ref}</div>}
                   {r.notes && <div className="mt-0.5 max-w-[26rem] truncate text-xs text-fg3" title={r.notes}>{r.notes}</div>}
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-fg2 md:hidden">
+                    <span className={`text-sm font-semibold tabular-nums ${r.direction === "in" ? "text-gain" : "text-fg1"}`}>{amount}</span>
+                    {categorised && r.categories?.name}
+                    {r.category_status === "uncategorized" && <span className="text-attention">Needs category</span>}
+                    {r.category_status === "suggested" && <span className="text-info">Suggestion to review</span>}
+                  </div>
                 </td>
-                <td className="px-5 py-3">
+                <td className="hidden px-4 py-3 md:table-cell">
                   {r.category_status === "uncategorized" && <span className="pill bg-attention-tint text-attention">Needs category</span>}
                   {r.category_status === "suggested" && <span className="pill bg-info-tint text-info">Suggestion to review</span>}
                   {categorised && r.categories?.name}
                 </td>
-                <td className="px-5 py-3 text-fg2">{r.vendors?.name ?? "—"}</td>
-                <td className="px-5 py-3"><span className={`pill ${tone}`}>{label}</span></td>
-                <td className={`px-5 py-3 text-right whitespace-nowrap tabular-nums ${r.direction === "in" ? "text-gain" : ""}`}>
-                  {r.direction === "in" ? "+" : "-"}{moneyExact(r.amount_minor)}
+                <td className="hidden px-4 py-3 text-fg2 md:table-cell">{r.vendors?.name ?? "—"}</td>
+                <td className="hidden px-4 py-3 md:table-cell"><span className={`pill ${tone}`}>{label}</span></td>
+                <td className={`hidden px-4 py-3 text-right whitespace-nowrap tabular-nums md:table-cell ${r.direction === "in" ? "text-gain" : ""}`}>
+                  {amount}
                 </td>
                 {actions && (
                   <td className="sticky right-0 bg-surface px-2 py-1.5">

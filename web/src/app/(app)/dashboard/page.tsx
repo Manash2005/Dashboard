@@ -7,12 +7,12 @@ import { Note, Page, PageHead } from "@/components/kit";
 import { MonthSelect } from "@/components/MonthSelect";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { loadDashboard } from "@/lib/dashboard";
-import { lastCompletedMonth } from "@/lib/format";
+import { currentMonth } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
 
 export default function Dashboard() {
   const { workspaceId, permissions, userName } = useWorkspace();
-  const [month, setMonth] = useState(() => lastCompletedMonth());
+  const [month, setMonth] = useState(() => currentMonth());
   const allowed = permissions.has("dashboards.read");
   const result = useLoad(`${workspaceId}|${month}`, () =>
     allowed ? loadDashboard(workspaceId, permissions, month) : Promise.reject(new Error("no access")));

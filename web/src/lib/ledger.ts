@@ -88,7 +88,7 @@ export function parseRupees(text: string): number | null {
 export const rupeesText = (minor: number) => (minor % 100 === 0 ? String(minor / 100) : (minor / 100).toFixed(2));
 
 /** Today's date in India, as the ledger stores dates. */
-export const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+export { todayIST } from "./format";
 
 // crypto.randomUUID needs a secure context; the dev server is also opened over
 // plain http on the local network, where only getRandomValues exists.

@@ -1,6 +1,8 @@
 // The Analytics filters: which dates, compared with which dates, for which
 // sales channel. Read from and written to the address bar.
-import { addMonths, lastCompletedMonth, monthEnd, monthLabel, recentMonths } from "./format";
+import { MONTHS_SHOWN, addMonths, currentMonth, lastCompletedMonth, monthEnd, monthLabel, recentMonths, todayIST } from "./format";
+
+export { todayIST };
 
 export const CHANNELS = [
   { id: "all", label: "All channels" },
@@ -35,14 +37,14 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const utc = (d: string) => new Date(`${d}T00:00:00Z`);
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: string, n: number) => iso(new Date(utc(d).getTime() + n * 86_400_000));
-export const todayIST = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const validDate = (d: string | null | undefined): d is string => !!d && ISO.test(d) && iso(utc(d)) === d;
 
 const MAX_DAYS = 731; // about 24 months
 
-/** Period options for the select: recent months, then the presets. */
+/** Period options for the select: this month so far, the months before it, then the presets. */
 export function periodOptions() {
-  const months = recentMonths(12).slice(1).map((m) => ({ id: m.slice(0, 7), label: monthLabel(m) }));
+  const now = currentMonth();
+  const months = recentMonths(MONTHS_SHOWN).map((m) => ({ id: m.slice(0, 7), label: m === now ? `${monthLabel(m)} (to date)` : monthLabel(m) }));
   return [...months, ...PRESETS];
 }
 
@@ -57,7 +59,7 @@ export function parseFilters(params: URLSearchParams): Filters {
     }
   }
   const known = periodOptions().some((o) => o.id === p && o.id !== "custom");
-  return { period: known ? p : lastCompletedMonth().slice(0, 7), compare, channel };
+  return { period: known ? p : currentMonth().slice(0, 7), compare, channel };
 }
 
 export function filtersQuery(f: Filters) {
@@ -128,6 +130,15 @@ export function trendRange(r: Range): Range {
 
 const dayMonth = (d: string) => utc(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 const monYear = (d: string) => monthLabel(d.slice(0, 8) + "01", "long").replace(/^(\w{3})\w*/, "$1");
+
+/**
+ * The comparison period's name. While the period is still under way (this month to date), its
+ * comparison is a whole period, so the name says so: "November 2026 (full month)".
+ */
+export function compareLabel(range: Range, comp: Range): string {
+  if (range.to <= todayIST()) return rangeLabel(comp);
+  return `${rangeLabel(comp)} (${wholeMonths(comp) === 1 ? "full month" : "full period"})`;
+}
 
 export function rangeLabel(r: Range): string {
   const months = wholeMonths(r);
