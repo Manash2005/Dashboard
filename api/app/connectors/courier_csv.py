@@ -136,3 +136,20 @@ class CourierCsvMixin:
 
     def normalize_api(self, rec: RawRecord, ctx: SyncContext) -> list[dict[str, Any]]:
         raise NotImplementedError
+
+
+class CourierCsvConnector(CourierCsvMixin):
+    """Reports from a courier Founder OS has no API connector for (Bluedart, Xpressbees, ...),
+    uploaded on the Connections page. Source kind courier_csv, config {"courier": "<key>"};
+    import-only, so it is never scheduled."""
+
+    kind = "courier_csv"
+
+    def courier(self, ctx: SyncContext) -> str:
+        courier = str(ctx.config.get("courier") or "").strip().lower()
+        if not courier:
+            raise ConnectorError("config", "the courier report source has no courier name")
+        return courier
+
+    def fetch(self, ctx: SyncContext) -> list[RawRecord]:
+        raise ConnectorError("upload_only", "this courier has no API connection; upload its reports instead")

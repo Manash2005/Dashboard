@@ -63,6 +63,7 @@ const FAILURE: Record<string, string> = {
   throttled: "The service was too busy.",
   abandoned: "The last sync stopped part-way.",
   query_cost: "The service refused a request as too large.",
+  ip_blocked: "Founder OS could not reach the store just now. Nothing to do on your side.",
 };
 
 /** Failures the next scheduled run can fix on its own. */

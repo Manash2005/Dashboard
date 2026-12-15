@@ -59,8 +59,13 @@ def request(
             continue
         if not raise_errors:
             return resp
+        if resp.status_code == 403 and "IP restrictions" in resp.text[:500]:
+            # Shopify's app IP allowlist refused this server's address: the credentials are fine,
+            # reconnecting would not help; add the address (or network) to the allowlist
+            raise ConnectorError("ip_blocked", f"{_where(resp.request.url)} refused this server's IP address "
+                                               "(not on the app's IP allowlist)")
         if resp.status_code in (401, 403):
-            raise ConnectorError("auth", f"{_where(resp.request.url)} refused the credentials ({resp.status_code})")
+            raise ConnectorError("auth",f"{_where(resp.request.url)} refused the credentials ({resp.status_code})")
         if resp.is_error:
             raise ConnectorError(f"http_{resp.status_code}", f"{method} {_where(resp.request.url)} returned {resp.status_code}")
         return resp

@@ -80,7 +80,7 @@ The web app only has V1 screens (PRD section 6). Pages, in nav order:
 | Analytics | The in-depth view: GMV-to-EBITDA statement, margins, per-order economics, sales channels, net revenue and EBITDA by month, spending by category, marketing (ROAS, CAC), couriers, net cash flow. Filters in one row: period (month, last 3/6/12 months, financial year to date, custom range), compare (previous period, same period last year), sales channel | `dashboards.read`, plus each area's read permission (the P&L needs finance, sales and logistics) |
 | Dashboard | The business at a glance: net revenue, gross profit, EBITDA and net cash flow vs last month, net revenue trend, what is left to categorise or reconcile, recurring payments due, RTO, COD | `dashboards.read` |
 | Transactions | The month's ledger with the review queue and the reconciliation queue. With `finance.write`: add an expense (travel/food/other, marketing, commission, other variable cost, each with a category) and edit or delete lines. Imported and connector lines keep their amount and date; a deleted connector line is not brought back by the next sync | `finance.read` |
-| Connections | Connect Shopify in one click (type the store name, approve on Shopify, come back), each source's sync state (syncing, queued, failed and why, last synced) and schedule, Sync now, disconnect. Refreshes itself while a sync is queued or running. Others can see it; only the founder connects or syncs | `sources.read`; connecting and Sync now need `sources.manage` |
+| Connections | Connect Shopify in one click (type the store name, approve on Shopify, come back) and Razorpay (one click once the partner app exists, else paste API keys), each source's sync state (syncing, queued, failed and why, last synced) and schedule, Sync now, disconnect. **Upload CSV**: Shopify orders exports, Razorpay settlement reports and courier reports, with what each upload added and skipped. Refreshes itself while a sync or upload is queued or running. Others can see it; only the founder connects or syncs | `sources.read`; connecting and Sync now need `sources.manage`; uploading needs `imports.write` plus the area's write permission (sales, finance or logistics) |
 
 To test from another machine on the network, open `http://<this PC's IP>:3000`
 and add that IP to `allowedDevOrigins` in `web/next.config.ts`; otherwise Next
@@ -189,6 +189,47 @@ hashed), `read_products` and `read_inventory` (unit cost). Velocity calls are
 paced to its limits (6 s between tracking calls, 12 s between finance calls),
 so 5,000 open AWBs take about half an hour.
 
+### Connecting Razorpay
+
+The Razorpay card offers two ways, and both keep the secret in Supabase Vault:
+
+- **Connect with Razorpay** (OAuth, like Shopify): the founder signs in on Razorpay and
+  approves read-only access (`scope[]=read_only`). Needs Founder OS to be a Razorpay
+  Technology Partner (apply through Razorpay support), with an OAuth application in the
+  Partner dashboard: redirect URL `<APP_URL>/connections/razorpay/callback`. Set
+  `RAZORPAY_CLIENT_ID` / `RAZORPAY_CLIENT_SECRET` in the web app and the worker; the
+  button appears once they are set. Access tokens last about 90 days and refresh tokens
+  180; the worker refreshes a day early and saves the rotated pair.
+- **API keys** (until then, or by choice): the founder copies the Key ID and Key Secret
+  from Razorpay › Account & Settings › API Keys. `POST /api/connect/razorpay/keys` tries
+  them against Razorpay before `razorpay_connect_keys` saves them. Razorpay keys are not
+  read-only, so the page says so; disconnecting deletes them.
+
+Connecting adopts a Razorpay source that so far only held uploaded reports, and
+queues the first sync. If Razorpay refuses the saved access, the source is flagged and
+the card asks the founder to connect again.
+
+### Uploading CSV exports
+
+Connections › **Upload CSV** takes a Shopify orders export, a Razorpay settlements
+report or a courier report (Velocity, Delhivery, Shadowfax or any courier by name). The
+browser detects the kind from the header row, stores the file unchanged in the
+`raw-files` bucket (`<workspace>/uploads/<sha256>.csv`) and calls `csv_upload_submit`.
+The worker picks it up on its next poll (`csv_upload_claim`), reads it with the same
+connector code as a sync, and writes through `connector_ingest` in a run marked
+`upload`. Nothing is counted twice:
+
+- the exact same file again is refused at once (same sha256);
+- an order a sync already brought in is skipped (matched by order name, with or without
+  `#`); a ledger line whose `dedupe_key` a sync already wrote is skipped; shipments are
+  one row per courier and AWB, so a report only fills in fields;
+- when a sync later brings in an uploaded order or settlement, the sync's figures
+  replace the file's (and an uploaded copy under another source is removed);
+- an upload never moves a source's last-synced time, so it never makes a sync skip data.
+
+Each upload lists what it added and skipped. Uploaded orders have `origin = 'upload'` and
+`import_id`; uploaded ledger lines are `created_via = 'import'` with `import_id`.
+
 ### Keeping sources in sync
 
 The scheduler syncs every connected source on its own; founders never press a
@@ -215,8 +256,8 @@ uv run python -m app.sync.scheduler           # always on: polls every 30 s, 3 s
 uv run python -m app.sync.scheduler --once    # sync what is due, wait, exit
 ```
 
-In production it runs as a Railway cron service (`api/Dockerfile`,
-`api/railway.json`: `--once` every 5 minutes); see [docs/DEPLOY.md](docs/DEPLOY.md).
+In production it runs as a Railway cron service (`api/Dockerfile`, `--once`
+every 5 minutes); see [docs/DEPLOY.md](docs/DEPLOY.md).
 Railway skips a run while the previous one is still going, and the database
 refuses a second concurrent sync of the same source anyway.
 It prints one JSON line per event (ids, kinds, counts, codes; never a secret).

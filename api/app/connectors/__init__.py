@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .base import Batch, Connector, ConnectorError, RawRecord, SyncContext
+from .courier_csv import CourierCsvConnector
 from .delhivery import DelhiveryConnector
 from .google_ads import GoogleAdsConnector
 from .meta_ads import MetaAdsConnector
@@ -19,6 +20,7 @@ REGISTRY: dict[str, type] = {
     "delhivery": DelhiveryConnector,
     "meta_ads": MetaAdsConnector,
     "google_ads": GoogleAdsConnector,
+    "courier_csv": CourierCsvConnector,  # upload-only
 }
 COURIERS = {"velocity", "shadowfax", "delhivery"}
 

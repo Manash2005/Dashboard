@@ -34,9 +34,11 @@ from typing import Any
 import httpx
 
 from app.connectors import ConnectorError
-from app.sync.run import ALREADY_RUNNING, Result, Supabase, is_vault_ref, load_dotenv, sync
+from app.sync.run import ALREADY_RUNNING, Result, Supabase, http_client, is_vault_ref, load_dotenv, sync
+from app.sync.uploads import UploadResult, process_upload
 
 POLL_SECONDS = 30
+UPLOAD = "upload:"   # in-flight key prefix for CSV uploads (sources use their uuid)
 WORKERS = 3
 # a source that fails before its run starts (missing credentials, a run already going
 # elsewhere, an unexpected error) waits this long before the next attempt
@@ -55,7 +57,8 @@ def log_line(event: str, **fields: Any) -> None:
 class Scheduler:
     def __init__(self, db: Supabase, http: httpx.Client, env: dict[str, str], *, workers: int = WORKERS,
                  clock: Callable[[], float] = time.monotonic, log: Callable[..., None] = log_line,
-                 sync_fn: Callable[..., Result] = sync) -> None:
+                 sync_fn: Callable[..., Result] = sync,
+                 upload_fn: Callable[..., UploadResult] = process_upload, uploads: bool = True) -> None:
         self.db = db
         self.http = http
         self.env = env
@@ -63,6 +66,8 @@ class Scheduler:
         self.clock = clock
         self.log = log
         self.sync_fn = sync_fn
+        self.upload_fn = upload_fn
+        self.uploads = uploads   # also read CSV files founders uploaded (public.csv_upload_claim)
         self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="sync")
         self.inflight: dict[str, Future[None]] = {}
         self.cooldown: dict[str, float] = {}   # failed attempts: wait before any retry
@@ -77,7 +82,9 @@ class Scheduler:
             return []
         now = self.clock()
         with self._lock:  # sources this worker would skip anyway must not fill the page
-            skip = set(self.inflight) | {s for s, t in self.cooldown.items() if t > now}                 | {s for s, t in self.quiet.items() if t > now}
+            skip = ({s for s in self.inflight if not s.startswith(UPLOAD)}
+                    | {s for s, t in self.cooldown.items() if t > now}
+                    | {s for s, t in self.quiet.items() if t > now})
         rows = self.db.rpc("connector_due_sources",
                            {"p_limit": max(self.workers * 4, 10), "p_exclude": sorted(skip)}) or []
         started: list[str] = []
@@ -100,7 +107,36 @@ class Scheduler:
             with self._lock:
                 self.inflight[sid] = self.pool.submit(self._run, row)
             started.append(sid)
+        started.extend(self._claim_uploads())
         return started
+
+    def _claim_uploads(self) -> list[str]:
+        """Queued CSV uploads, while there is room. The database hands out one file at a time and
+        skips files whose source is syncing right now."""
+        started: list[str] = []
+        while self.uploads and len(self.inflight) < self.workers:
+            try:
+                job = self.db.rpc("csv_upload_claim", {})
+            except ConnectorError as e:  # e.g. the migration is not applied yet: keep syncing
+                self.log("upload_claim_failed", error_code=e.code)
+                self.uploads = False
+                break
+            if not job:
+                break
+            key = f"{UPLOAD}{job['import_id']}"
+            with self._lock:
+                self.inflight[key] = self.pool.submit(self._run_upload, job)
+            started.append(key)
+        return started
+
+    def _run_upload(self, job: dict[str, Any]) -> None:
+        iid, kind = str(job["import_id"]), job.get("file_kind")
+        self.log("upload_started", upload=iid, kind=kind, source=job.get("source_id"))
+        try:
+            r = self.upload_fn(self.db, self.http, job)
+            self.log("upload_finished", upload=iid, kind=kind, status=r.status, error_code=r.error_code, stats=r.stats)
+        except Exception as e:  # noqa: BLE001 - one file must never stop the syncs
+            self.log("upload_crashed", upload=iid, kind=kind, error=type(e).__name__)
 
     def _run(self, row: dict[str, Any]) -> None:
         sid, kind = str(row["source_id"]), row.get("kind")
@@ -141,15 +177,19 @@ class Scheduler:
 
     # ------------------------------------------------------------------ loops
     def run_once(self) -> None:
-        """Sync everything due now, wait for it, return."""
+        """Sync everything due now, wait for it, return. Logs a start and a finish line, so
+        a cron run that had nothing to do still shows it reached the database."""
+        started, syncs = self.clock(), 0
+        self.log("run_started", workers=self.workers)
         while True:
             with self._lock:
                 known = len(self.cooldown) + len(self.quiet)
-            self.tick()
+            syncs += len(self.tick())
             with self._lock:
                 pending = list(self.inflight.values())
                 learned = len(self.cooldown) + len(self.quiet) > known  # more to skip: the next page may differ
             if not pending and not learned:
+                self.log("run_finished", syncs=syncs, seconds=round(self.clock() - started, 1))
                 return
             if pending:
                 wait(pending, return_when=FIRST_COMPLETED)
@@ -178,12 +218,12 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     load_dotenv()
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         print("set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
         return 2
-    with httpx.Client(timeout=60) as http:
+    with http_client() as http:
         scheduler = Scheduler(Supabase(url, key, http), http, dict(os.environ), workers=args.workers)
         try:
             if args.once:

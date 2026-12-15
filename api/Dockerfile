@@ -1,8 +1,9 @@
-# Founder OS sync worker. Railway runs it on a cron schedule (see railway.json):
+# Founder OS sync worker. Railway runs it on a cron schedule (*/5, set in the service settings):
 # each run syncs every source that is due, waits for them, and exits.
 FROM python:3.12-slim
-COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
+# Same uv minor version as the one that wrote uv.lock.
+COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project

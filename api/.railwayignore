@@ -1,0 +1,9 @@
+# Never upload secrets or local build output with `railway up`.
+.env
+.env.*
+.venv
+__pycache__
+.pytest_cache
+.ruff_cache
+tests
+scripts

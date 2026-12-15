@@ -243,6 +243,33 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
   credentials), the worker records a failed run with that code, so the page
   shows why.
 
+### 4.1.1c Razorpay connections and CSV uploads (migrations 20261214…)
+
+- `razorpay_connect_start(workspace)` / `razorpay_connect_finish(state, credentials)` (OAuth) and
+  `razorpay_connect_keys(workspace, key_id, key_secret)` (API keys), all `sources.manage`. The
+  secret goes to Vault (`source:<id>`): the OAuth token JSON (`access_token`, `refresh_token`,
+  `expires_at`, `public_token`, `razorpay_account_id`, `mode`) or `key_id:key_secret`.
+  `config.connected_via` is `oauth` or `api_keys`, with `account_id` or `key_id` and `mode`.
+  The same account or key updates the same source; a Razorpay source without access is adopted.
+  `private.oauth_states.provider` allows `razorpay` (`shop` is null for it).
+- Uploads reuse `raw_files` and `imports`: `imports.file_kind` (`shopify_orders`,
+  `razorpay_settlements`, `courier_report`), `options` (`courier`), `source_id`, `sync_run_id`,
+  `attempts`, and statuses `queued` / `processing`. People change uploads only through
+  `csv_upload_submit` (a trigger refuses direct edits).
+- `csv_upload_submit(...)` (signed in; `imports.write` plus `sales.write`, `finance.write` or
+  `logistics.write` by kind): refuses the same sha256 again unless every earlier attempt failed.
+- Service role only: `csv_upload_claim()` (oldest queued upload whose source has no run going;
+  finds or creates the source: the connected store first, `courier_csv` for other couriers),
+  `connector_start_upload_run(source, import)`, `connector_finish_upload_run(...)` (leaves
+  `last_synced_at` and `status` alone) and `csv_upload_finish(import, status, stats, ...)`.
+- `sync_runs.trigger` (`sync` | `upload`); `connector_due_sources` and the Connections page look
+  at `sync` runs only.
+- `orders.origin` (`sync` | `upload`) and `orders.import_id`. In an upload run `connector_ingest`
+  skips orders a sync (or another source) holds and ledger keys a sync wrote, and books its own
+  lines as `created_via = 'import'` with `import_id`. In a sync run, an uploaded order is taken
+  over (`origin = 'sync'`) and an uploaded copy under another source is deleted, its shipments
+  moved to the synced order.
+
 ### 4.1.2 Ledger edits by the founder (migrations 0200–0300)
 
 - RLS `finance.write` covers insert, update and delete of `transactions`.

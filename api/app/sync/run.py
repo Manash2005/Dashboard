@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -38,7 +39,7 @@ from app.connectors.http import json_of, request
 
 CHUNK = 500
 # app-level settings a connector may need (refreshing OAuth tokens), never per source
-APP_ENV = ("SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET")
+APP_ENV = ("SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET", "RAZORPAY_CLIENT_ID", "RAZORPAY_CLIENT_SECRET")
 DB_RETRY = frozenset({429, 502, 503, 504})
 ALREADY_RUNNING = "db_55006"
 _VAULT_REF = re.compile(r"^vault:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -78,6 +79,17 @@ class Supabase:
 
     def rpc(self, name: str, args: dict[str, Any]) -> Any:
         return self._call("POST", f"/rest/v1/rpc/{name}", json=args)
+
+    def download(self, bucket: str, path: str) -> bytes:
+        """A file from Supabase Storage (an uploaded CSV), as the service role."""
+        headers = {k: v for k, v in self.headers.items() if k != "Content-Type"}
+        resp = request(self.client, "GET", f"{self.base}/storage/v1/object/{bucket}/{quote(path)}", sleep=self.sleep,
+                       headers=headers, retry_statuses=DB_RETRY, raise_errors=False)
+        if resp.status_code in (400, 404):
+            raise ConnectorError("file_missing", "the uploaded file is not in storage; upload it again")
+        if resp.is_error:
+            raise ConnectorError(f"http_{resp.status_code}", f"downloading the upload returned {resp.status_code}")
+        return resp.content
 
     def source(self, source_id: str) -> dict[str, Any]:
         rows = self._call("GET", "/rest/v1/sources", params={
@@ -191,6 +203,14 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
     return Result(run_id, "success", totals)
 
 
+def http_client() -> httpx.Client:
+    """The worker's HTTP client. SYNC_IPV4_ONLY=1 makes every request leave over IPv4, for a host
+    whose IPv4 address is on Shopify's IP allowlist but whose IPv6 address changes (home broadband)."""
+    ipv4_only = os.environ.get("SYNC_IPV4_ONLY", "").strip().lower() in ("1", "true", "yes")
+    transport = httpx.HTTPTransport(local_address="0.0.0.0") if ipv4_only else None
+    return httpx.Client(timeout=60, transport=transport)
+
+
 def load_dotenv(path: str = ".env") -> None:
     """KEY=VALUE lines from api/.env; variables already set in the environment win."""
     if not os.path.exists(path):
@@ -218,8 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     load_dotenv()
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         print("set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
         return 2
@@ -227,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.csv:
         with open(args.csv, encoding="utf-8-sig") as f:
             csv_text = f.read()
-    with httpx.Client(timeout=60) as http:
+    with http_client() as http:
         db = Supabase(url, key, http)
         try:
             result = sync(db, http, args.source, since=args.since, until=args.until, csv_text=csv_text,

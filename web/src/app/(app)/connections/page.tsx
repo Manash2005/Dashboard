@@ -4,7 +4,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { Check, Loader2, Plug, RefreshCw, Store } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
+import { CsvUpload } from "@/components/CsvUpload";
 import { Card, CardTitle, Note, Page, PageHead } from "@/components/kit";
+import { RazorpayCard, razorpayConnection } from "@/components/RazorpayConnect";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { normalizeShop } from "@/lib/shopify";
 import { supabase } from "@/lib/supabase";
@@ -23,6 +25,7 @@ const DOT: Record<SyncView["tone"], string> = {
 const KIND_LABEL: Record<string, string> = {
   shopify: "Shopify", razorpay: "Razorpay", velocity: "Velocity", delhivery: "Delhivery", shadowfax: "Shadowfax",
   meta_ads: "Meta Ads", google_ads: "Google Ads", bank_csv: "Bank statement", workbook: "MIS workbook",
+  courier_csv: "Courier (uploads)",
 };
 
 async function bearer() {
@@ -82,6 +85,7 @@ function ConnectionsPage() {
       db.from("sync_runs")
         .select("source_id, status, started_at, finished_at, error_code")
         .eq("workspace_id", workspaceId)
+        .eq("trigger", "sync") // CSV uploads show under "Upload a CSV", not as a source's sync
         .order("started_at", { ascending: false })
         .limit(300),
     ]);
@@ -95,7 +99,8 @@ function ConnectionsPage() {
 
   const shopify = sources?.data?.find((s) => s.kind === "shopify" && s.config?.connected_via === "oauth") ?? null;
   const shopifyLive = shopify && shopify.status !== "disconnected" && !shopify.config?.reauth_required;
-  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id);
+  const razorpay = razorpayConnection(sources?.data ?? []);
+  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id && s.id !== razorpay?.id);
 
   // while a sync is queued or running, refresh every few seconds so the page shows it finish
   const views = (sources?.data ?? []).map(view);
@@ -155,7 +160,11 @@ function ConnectionsPage() {
   useEffect(() => {
     const connected = params.get("connected");
     const install = params.get("install");
-    if (connected) setFlash(`Connected to ${connected}. Orders appear after the first sync.`);
+    if (connected) {
+      setFlash(connected === "Razorpay"
+        ? "Razorpay connected. Settlement fees appear after the first sync, within a few minutes."
+        : `Connected to ${connected}. Orders appear after the first sync.`);
+    }
     if (install && canManage && !autoStarted.current) {
       autoStarted.current = true;
       setShopInput(install);
@@ -267,6 +276,16 @@ function ConnectionsPage() {
         </Card>
       </div>
 
+      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        {!sources ? (
+          <Card label="Razorpay"><CardTitle>Razorpay</CardTitle><p className="mt-3 text-sm text-fg2">Loading…</p></Card>
+        ) : (
+          <RazorpayCard workspaceId={workspaceId} canManage={canManage} source={razorpay}
+            syncLine={razorpay && <SyncLine s={razorpay} view={view(razorpay)} canManage={canManage} onSync={requestSync} pending={syncing === razorpay.id} />}
+            onChanged={(msg) => { setFlash(msg); setVersion((v) => v + 1); }} />
+        )}
+      </div>
+
       {sources?.error && <div className="mt-5"><Note tone="error">Could not load your sources: {sources.error}</Note></div>}
       {syncError && <div className="mt-5"><Note tone="error">{syncError}</Note></div>}
 
@@ -286,6 +305,8 @@ function ConnectionsPage() {
           </ul>
         </section>
       )}
+
+      <CsvUpload workspaceId={workspaceId} permissions={permissions} />
     </Page>
   );
 }

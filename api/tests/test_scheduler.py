@@ -74,6 +74,15 @@ def test_runs_every_due_source_once_and_returns():
     s.close()
     assert sorted(seen) == ["a", "b", "c", "d"]
     assert sum(e == "sync_finished" for e, _ in events) == 4
+    assert events[0][0] == "run_started" and events[-1] == ("run_finished", {"syncs": 4, "seconds": 0.0})
+
+
+def test_a_run_with_nothing_due_still_logs_that_it_finished():
+    s, db, events = make([], ok)
+    s.run_once()
+    s.close()
+    assert [e for e, _ in events] == ["run_started", "run_finished"]
+    assert events[-1][1]["syncs"] == 0 and db.calls[0][0] == "connector_due_sources"
 
 
 def test_never_runs_a_source_twice_at_once_and_respects_the_worker_limit():
@@ -188,6 +197,8 @@ def test_forever_loop_polls_until_stopped_and_survives_a_db_outage():
 
     class FlakyDb(FakeDb):
         def rpc(self, name, args):
+            if name != "connector_due_sources":  # a poll also asks for uploads
+                return None
             polls["n"] += 1
             if polls["n"] == 1:
                 raise ConnectorError("network", "down")
