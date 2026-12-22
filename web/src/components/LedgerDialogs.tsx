@@ -109,7 +109,7 @@ function Problem({ text }: { text: string | null }) {
 
 // ------------------------------------------------------------------ add expense
 /** Where a saved line now sits, so the page can keep it in view. */
-export type Saved = { occurredOn: string; categoryId: string | null; description: string };
+export type Saved = { occurredOn: string; categoryId: string | null; description: string; paymentMethodId: string | null };
 
 export function ExpenseDialog({ open, onClose, onSaved, workspaceId, userId, refs, methods, onAddAccounts }: {
   open: boolean;
@@ -173,7 +173,7 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs, methods, onA
       await addExpense(workspaceId, userId, refs, {
         occurredOn: date, amountMinor, categoryId: catId, vendor, paymentMethodId: methodId, description, notes,
       });
-      onSaved({ occurredOn: date, categoryId: catId, description: description.trim() });
+      onSaved({ occurredOn: date, categoryId: catId, description: description.trim(), paymentMethodId: methodId || null });
     } catch (err) {
       setProblem((err as Error).message);
       setBusy(false);
@@ -318,7 +318,10 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
         vendor, description, notes,
         paymentMethodId: methodId === (row.payment_method_id ?? "") ? undefined : methodId || null,
       });
-      onSaved({ occurredOn: locked ? row.occurred_on : date, categoryId: categoryId || null, description: description.trim() });
+      onSaved({
+        occurredOn: locked ? row.occurred_on : date, categoryId: categoryId || null, description: description.trim(),
+        paymentMethodId: methodId || null,
+      });
     } catch (err) {
       setProblem((err as Error).message);
       setBusy(false);

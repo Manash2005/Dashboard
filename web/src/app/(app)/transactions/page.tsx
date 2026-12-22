@@ -14,7 +14,7 @@ import {
 } from "@/components/TransactionsTable";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { MONTHS_SHOWN, currentMonth, monthEnd, monthLabel, recentMonths } from "@/lib/format";
-import { categoryGroups, loadCategories, loadLedgerRefs, type PaymentMethod } from "@/lib/ledger";
+import { categoryGroups, loadAllMethods, loadCategories, loadLedgerRefs, methodLabel, type PaymentMethod } from "@/lib/ledger";
 import { supabase } from "@/lib/supabase";
 import { useLoad } from "@/lib/useLoad";
 
@@ -27,6 +27,8 @@ type View = (typeof VIEWS)[number]["id"];
 const PAGE = 25;
 // Category filter values besides a category id: the two states that show a pill instead of a name.
 const CAT_STATES = ["uncategorized", "suggested"];
+// Bank filter value for lines with no account recorded.
+const NO_BANK = "none";
 const LAST_MONTH_KEY = "transactions.month";
 
 function Transactions() {
@@ -43,6 +45,8 @@ function Transactions() {
   const [search, setSearch] = useState("");
   // Column filters, "all" when off. A category id, or one of CAT_STATES.
   const [cat, setCat] = useState(() => params.get("category") ?? "all");
+  // An account id, NO_BANK, or "all".
+  const [bank, setBank] = useState(() => params.get("bank") ?? "all");
   const [recon, setRecon] = useState<ReconFilter>(() =>
     RECON_FILTERS.find((r) => r.id === params.get("reconciliation"))?.id ?? "all");
   // Bank accounts added on this page, shown in Paid with without reloading the rest.
@@ -62,11 +66,12 @@ function Transactions() {
   // Keep the address in step with the filters, so a reload or a shared link opens the same view.
   useEffect(() => {
     const q = new URLSearchParams({ view, month });
+    if (bank !== "all") q.set("bank", bank);
     if (cat !== "all") q.set("category", cat);
     if (recon !== "all") q.set("reconciliation", recon);
     const next = `/transactions?${q}`;
     if (location.pathname + location.search !== next) history.replaceState(history.state, "", next);
-  }, [view, month, cat, recon, params]);
+  }, [view, month, bank, cat, recon, params]);
 
   useEffect(() => {
     if (!flash) return;
@@ -83,7 +88,15 @@ function Transactions() {
     if (catList && cat !== "all" && !CAT_STATES.includes(cat) && !catList.some((c) => c.id === cat)) setCat("all");
   }, [catList, cat]);
 
-  const result = useLoad(JSON.stringify([workspaceId, view, month, search, cat, recon, page, version]), async () => {
+  // Every account, retired ones too, for the Bank filter; reloaded after a save, which may have added one.
+  const banks = useLoad(JSON.stringify(["banks", workspaceId, allowed, version]), async () =>
+    allowed ? loadAllMethods(workspaceId) : []);
+  const bankList = banks?.data ?? null;
+  useEffect(() => {
+    if (bankList && bank !== "all" && bank !== NO_BANK && !bankList.some((m) => m.id === bank)) setBank("all");
+  }, [bankList, bank]);
+
+  const result = useLoad(JSON.stringify([workspaceId, view, month, search, bank, cat, recon, page, version]), async () => {
     if (!allowed) throw new Error("no access");
     let query = supabase()
       .from("transactions")
@@ -97,6 +110,8 @@ function Transactions() {
       .range(page * PAGE, page * PAGE + PAGE - 1);
     if (view === "review") query = query.in("category_status", ["uncategorized", "suggested"]);
     if (view === "unmatched") query = query.eq("reconciliation_status", "unmatched");
+    if (bank === NO_BANK) query = query.is("payment_method_id", null);
+    else if (bank !== "all") query = query.eq("payment_method_id", bank);
     if (CAT_STATES.includes(cat)) query = query.eq("category_status", cat);
     // A name shows in the Category column only once it is settled, so only those lines match it.
     else if (cat !== "all") query = query.eq("category_id", cat).in("category_status", ["rule", "confirmed"]);
@@ -147,6 +162,7 @@ function Transactions() {
 
   /** After adding, clear any filter that would hide the new line, as switching month does, so it never seems to vanish. */
   const showAdded = (saved: Saved) => {
+    if (bank !== "all" && bank !== (saved.paymentMethodId ?? NO_BANK)) setBank("all");
     if (cat !== "all" && cat !== saved.categoryId) setCat("all");
     if (missesSearch(saved.description)) setSearch("");
     // A cost added by hand is categorised, with no bank line to match.
@@ -164,9 +180,23 @@ function Transactions() {
     // Saving with a category confirms it, so the line now shows that category's name.
     const now = saved.categoryId ?? "uncategorized";
     if (cat !== "all" && cat !== now) setCat(now);
+    // Likewise follow the line to the account it now names.
+    const account = saved.paymentMethodId ?? NO_BANK;
+    if (bank !== "all" && bank !== account) setBank(account);
     return { month: showMonthOf(saved.occurredOn), hidden: missesSearch(saved.description) };
   };
 
+  // Accounts added on this page show up before the list reloads.
+  const bankOptions = [...(bankList ?? []), ...addedMethods.filter((a) => !bankList?.some((m) => m.id === a.id))]
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const bankFilter = (showLabel = false) => (
+    <ColumnFilter label="Bank" value={bank} onChange={(v) => changeFilter(() => setBank(v))} showLabel={showLabel}>
+      <option value={NO_BANK}>Not recorded</option>
+      {bankOptions.map((m) => (
+        <option key={m.id} value={m.id}>{methodLabel(m)}{"is_active" in m && !m.is_active ? " (no longer in use)" : ""}</option>
+      ))}
+    </ColumnFilter>
+  );
   const catFilter = (showLabel = false) => (
     <ColumnFilter label="Category" value={cat} onChange={(v) => changeFilter(() => setCat(v))} showLabel={showLabel}>
       <option value="uncategorized">Needs category</option>
@@ -198,7 +228,7 @@ function Transactions() {
           placeholder="Search description" aria-label="Search description"
           value={search} onChange={(e) => changeFilter(() => setSearch(e.target.value))} />
         {/* The column headings are hidden on phones, so their filters sit here instead. */}
-        <span className="flex gap-2 md:hidden">{catFilter(true)}{reconFilter(true)}</span>
+        <span className="flex flex-wrap gap-2 md:hidden">{bankFilter(true)}{catFilter(true)}{reconFilter(true)}</span>
       </div>
       <div role="status" aria-live="polite" className="empty:hidden">
         <AnimatePresence>
@@ -213,13 +243,13 @@ function Transactions() {
       {result?.data && (
         <>
           <TransactionsTable rows={result.data.rows} dim={result.stale}
-            filters={{ category: catFilter(), reconciliation: reconFilter() }}
+            filters={{ bank: bankFilter(), category: catFilter(), reconciliation: reconFilter() }}
             empty={
               <>
                 No transactions match these filters.
-                {(cat !== "all" || recon !== "all") && (
+                {(bank !== "all" || cat !== "all" || recon !== "all") && (
                   <button type="button" className="ml-2 cursor-pointer font-medium text-primary-text underline underline-offset-2"
-                    onClick={() => changeFilter(() => { setCat("all"); setRecon("all"); })}>Clear column filters</button>
+                    onClick={() => changeFilter(() => { setBank("all"); setCat("all"); setRecon("all"); })}>Clear column filters</button>
                 )}
               </>
             }

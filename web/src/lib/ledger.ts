@@ -45,6 +45,14 @@ export async function loadCategories(workspaceId: string): Promise<Category[]> {
   return data as Category[];
 }
 
+/** Every account a line can name, retired ones too (old lines may still use them), for the Bank filter. */
+export async function loadAllMethods(workspaceId: string): Promise<(PaymentMethod & { is_active: boolean })[]> {
+  const { data, error } = await supabase().from("payment_methods").select("id, name, kind, masked_ref, is_active")
+    .eq("workspace_id", workspaceId).order("name");
+  if (error) throw new Error(error.message);
+  return data as (PaymentMethod & { is_active: boolean })[];
+}
+
 export async function loadLedgerRefs(workspaceId: string): Promise<LedgerRefs> {
   const db = supabase();
   const [c, v, m] = await Promise.all([

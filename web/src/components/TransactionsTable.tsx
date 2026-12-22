@@ -3,6 +3,7 @@
 import { motion } from "motion/react";
 import { Funnel, Pencil, Trash2 } from "lucide-react";
 import { dayLabel, moneyExact } from "@/lib/format";
+import { methodLabel } from "@/lib/ledger";
 import { cardV } from "./kit";
 
 export type TransactionRow = {
@@ -80,8 +81,8 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
   onEdit?: (row: TransactionRow) => void;
   onDelete?: (row: TransactionRow) => void;
   dim?: boolean;
-  /** Filter buttons for the Category and Reconciliation headings. */
-  filters?: { category?: React.ReactNode; reconciliation?: React.ReactNode };
+  /** Filter buttons for the Bank, Category and Reconciliation headings. */
+  filters?: { bank?: React.ReactNode; category?: React.ReactNode; reconciliation?: React.ReactNode };
   /** Shown in place of rows when there are none; the headings, and so the filters, stay. */
   empty?: React.ReactNode;
 }) {
@@ -89,10 +90,14 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
   return (
     <motion.div variants={cardV}
       className={`thin-scroll overflow-x-auto rounded-[20px] bg-surface shadow-card transition-opacity duration-300 ${dim ? "opacity-60" : ""}`}>
-      <table className="w-full text-sm md:min-w-[680px]">
+      <table className="w-full text-sm md:min-w-[800px]">
         <thead>
           <tr className="text-left text-fg3">
             <th className="px-4 py-3.5 font-medium">Date</th>
+            {/* The account the money went out of or came into. On phones it folds into the description cell. */}
+            <th className="hidden px-4 py-3.5 font-medium md:table-cell">
+              {filters?.bank ? <span className="-my-1 inline-flex items-center gap-1">Bank{filters.bank}</span> : "Bank"}
+            </th>
             <th className="px-4 py-3.5 font-medium">Description</th>
             {/* On phones these fold into the description cell, so the amount is never off-screen. */}
             {(["Category", "Vendor", "Reconciliation"] as const).map((h) => {
@@ -110,7 +115,7 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
         <tbody>
           {rows.length === 0 && (
             <tr className="border-t border-line">
-              <td colSpan={7} className="px-4 py-8 text-center text-fg2">{empty ?? "No transactions."}</td>
+              <td colSpan={8} className="px-4 py-8 text-center text-fg2">{empty ?? "No transactions."}</td>
             </tr>
           )}
           {rows.map((r) => {
@@ -119,9 +124,13 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
             const categorised = r.category_status === "rule" || r.category_status === "confirmed";
             const name = r.description ?? "transaction";
             const amount = `${r.direction === "in" ? "+" : "-"}${moneyExact(r.amount_minor)}`;
+            const bank = r.payment_methods ? methodLabel(r.payment_methods) : null;
             return (
               <tr key={r.id} className="group border-t border-line">
                 <td className="px-4 py-3 whitespace-nowrap tabular-nums">{dayLabel(r.occurred_on)}</td>
+                <td className="hidden px-4 py-3 text-fg2 md:table-cell">
+                  <span className="block max-w-[12rem] truncate whitespace-nowrap" title={bank ?? undefined}>{bank ?? "—"}</span>
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>{r.description ?? "No description"}</span>
@@ -134,6 +143,7 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
                     {categorised && r.categories?.name}
                     {r.category_status === "uncategorized" && <span className="text-attention">Needs category</span>}
                     {r.category_status === "suggested" && <span className="text-info">Suggestion to review</span>}
+                    {bank && <span>· {bank}</span>}
                   </div>
                 </td>
                 <td className="hidden px-4 py-3 md:table-cell">
