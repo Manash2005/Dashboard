@@ -13,7 +13,7 @@ export type Category = {
   sort_order: number;
 };
 export type Vendor = { id: string; name: string };
-export type PaymentMethod = { id: string; name: string; kind: string };
+export type PaymentMethod = { id: string; name: string; kind: string; masked_ref: string | null };
 export type LedgerRefs = { categories: Category[]; vendors: Vendor[]; methods: PaymentMethod[] };
 
 /** The four kinds of cost a founder enters by hand, by the P&L line they land on. */
@@ -37,13 +37,21 @@ export const EXPENSE_TYPES = [
 ] as const;
 export type ExpenseType = (typeof EXPENSE_TYPES)[number]["id"];
 
+/** Active categories, parents in sort order. Members who can only read get these too, for the filter. */
+export async function loadCategories(workspaceId: string): Promise<Category[]> {
+  const { data, error } = await supabase().from("categories").select("id, name, parent_id, kind, system_key, sort_order")
+    .eq("workspace_id", workspaceId).eq("is_active", true).order("sort_order").order("name");
+  if (error) throw new Error(error.message);
+  return data as Category[];
+}
+
 export async function loadLedgerRefs(workspaceId: string): Promise<LedgerRefs> {
   const db = supabase();
   const [c, v, m] = await Promise.all([
     db.from("categories").select("id, name, parent_id, kind, system_key, sort_order")
       .eq("workspace_id", workspaceId).eq("is_active", true).order("sort_order").order("name"),
     db.from("vendors").select("id, name").eq("workspace_id", workspaceId).order("name"),
-    db.from("payment_methods").select("id, name, kind").eq("workspace_id", workspaceId).eq("is_active", true).order("name"),
+    db.from("payment_methods").select("id, name, kind, masked_ref").eq("workspace_id", workspaceId).eq("is_active", true).order("name"),
   ]);
   const error = c.error ?? v.error ?? m.error;
   if (error) throw new Error(error.message);
@@ -86,6 +94,44 @@ export function parseRupees(text: string): number | null {
   return paise > 0 ? paise : null;
 }
 export const rupeesText = (minor: number) => (minor % 100 === 0 ? String(minor / 100) : (minor / 100).toFixed(2));
+
+/** "HDFC Current ··4821": the name, and the last four digits when they were given. */
+export const methodLabel = (m: Pick<PaymentMethod, "name" | "masked_ref">) => {
+  const last4 = m.masked_ref?.replace(/[^0-9]/g, "");
+  return last4 ? `${m.name} ··${last4}` : m.name;
+};
+
+export type NewAccount = { name: string; last4: string; /** Its row number in the form, for messages. */ n?: number };
+
+/** Adds bank accounts in one insert, so either all of them are saved or none. */
+export async function addBankAccounts(workspaceId: string, accounts: NewAccount[]): Promise<PaymentMethod[]> {
+  const db = supabase();
+  const clean = accounts.map((a) => ({ ...a, name: a.name.trim().replace(/\s+/g, " ") }));
+  // The database tells names apart by case, and the form only knows the accounts still in use,
+  // so check every saved name, retired ones included, ignoring case.
+  const { data: saved, error: readError } = await db.from("payment_methods").select("name, is_active").eq("workspace_id", workspaceId);
+  if (readError) throw new Error(`Could not check the saved accounts: ${readError.message}`);
+  for (const [i, a] of clean.entries()) {
+    const clash = saved?.find((m) => m.name.toLowerCase() === a.name.toLowerCase());
+    if (clash) {
+      throw new Error(clash.is_active
+        ? `"${clash.name}" is already saved. Choose it under Paid with, or give account ${a.n ?? i + 1} another name.`
+        : `"${clash.name}" was saved before and is no longer in use. Give account ${a.n ?? i + 1} another name.`);
+    }
+  }
+  const { data, error } = await db.from("payment_methods")
+    .insert(clean.map((a) => ({
+      workspace_id: workspaceId, kind: "bank", name: a.name,
+      masked_ref: a.last4 ? `XXXX${a.last4}` : null,
+    })))
+    .select("id, name, kind, masked_ref");
+  if (error) {
+    // The name is unique in a workspace, including accounts that are no longer in use.
+    if (error.code === "23505") throw new Error("An account with one of these names is already saved. Use a different name.");
+    throw new Error(`Could not save the accounts: ${error.message}`);
+  }
+  return data as PaymentMethod[];
+}
 
 /** Today's date in India, as the ledger stores dates. */
 export { todayIST } from "./format";
@@ -159,6 +205,8 @@ export type TransactionEdit = {
   categoryId: string | null;
   confirmCategory: boolean;
   vendor: string;
+  /** Left out when the person did not change it, so a method no longer in use is never cleared by accident. */
+  paymentMethodId?: string | null;
   description: string;
   notes: string;
 };
@@ -169,6 +217,7 @@ export async function updateTransaction(workspaceId: string, refs: LedgerRefs, i
     description: e.description.trim() || null,
     notes: e.notes.trim() || null,
   };
+  if (e.paymentMethodId !== undefined) patch.payment_method_id = e.paymentMethodId;
   if (e.occurredOn) patch.occurred_on = e.occurredOn;
   if (e.amountMinor) patch.amount_minor = e.amountMinor;
   if (e.confirmCategory && e.categoryId) {

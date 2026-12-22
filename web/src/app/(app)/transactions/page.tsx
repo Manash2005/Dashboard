@@ -5,12 +5,16 @@ import { Plus } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Note, Page, PageHead, Segmented } from "@/components/kit";
-import { DeleteDialog, EditDialog, ExpenseDialog } from "@/components/LedgerDialogs";
+import {
+  AccountsDialog, CategoryOptions, DeleteDialog, EditDialog, ExpenseDialog, type AddAccounts, type Saved,
+} from "@/components/LedgerDialogs";
 import { MonthSelect } from "@/components/MonthSelect";
-import { TRANSACTION_COLUMNS, TransactionsTable, type TransactionRow } from "@/components/TransactionsTable";
+import {
+  ColumnFilter, RECON_FILTERS, TRANSACTION_COLUMNS, TransactionsTable, type ReconFilter, type TransactionRow,
+} from "@/components/TransactionsTable";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { MONTHS_SHOWN, currentMonth, monthEnd, monthLabel, recentMonths } from "@/lib/format";
-import { loadLedgerRefs } from "@/lib/ledger";
+import { categoryGroups, loadCategories, loadLedgerRefs, type PaymentMethod } from "@/lib/ledger";
 import { supabase } from "@/lib/supabase";
 import { useLoad } from "@/lib/useLoad";
 
@@ -21,6 +25,8 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 const PAGE = 25;
+// Category filter values besides a category id: the two states that show a pill instead of a name.
+const CAT_STATES = ["uncategorized", "suggested"];
 const LAST_MONTH_KEY = "transactions.month";
 
 function Transactions() {
@@ -35,6 +41,13 @@ function Transactions() {
     return months.find((m) => m === params.get("month")) ?? months.find((m) => m === remembered) ?? currentMonth();
   });
   const [search, setSearch] = useState("");
+  // Column filters, "all" when off. A category id, or one of CAT_STATES.
+  const [cat, setCat] = useState(() => params.get("category") ?? "all");
+  const [recon, setRecon] = useState<ReconFilter>(() =>
+    RECON_FILTERS.find((r) => r.id === params.get("reconciliation"))?.id ?? "all");
+  // Bank accounts added on this page, shown in Paid with without reloading the rest.
+  const [addedMethods, setAddedMethods] = useState<PaymentMethod[]>([]);
+  const [accountsFor, setAccountsFor] = useState<{ done: (added: PaymentMethod[]) => void } | null>(null);
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
   const [adding, setAdding] = useState(false);
@@ -48,9 +61,12 @@ function Transactions() {
 
   // Keep the address in step with the filters, so a reload or a shared link opens the same view.
   useEffect(() => {
-    const next = `/transactions?view=${view}&month=${month}`;
+    const q = new URLSearchParams({ view, month });
+    if (cat !== "all") q.set("category", cat);
+    if (recon !== "all") q.set("reconciliation", recon);
+    const next = `/transactions?${q}`;
     if (location.pathname + location.search !== next) history.replaceState(history.state, "", next);
-  }, [view, month, params]);
+  }, [view, month, cat, recon, params]);
 
   useEffect(() => {
     if (!flash) return;
@@ -58,7 +74,16 @@ function Transactions() {
     return () => clearTimeout(t);
   }, [flash]);
 
-  const result = useLoad(JSON.stringify([workspaceId, view, month, search, page, version]), async () => {
+  // Every member who can read the ledger gets the categories, for the Category filter.
+  const cats = useLoad(JSON.stringify(["cats", workspaceId, allowed, version]), async () =>
+    allowed ? loadCategories(workspaceId) : []);
+  const catList = cats?.data ?? null;
+  // A category the address names that this workspace does not have (or no longer uses) is no filter.
+  useEffect(() => {
+    if (catList && cat !== "all" && !CAT_STATES.includes(cat) && !catList.some((c) => c.id === cat)) setCat("all");
+  }, [catList, cat]);
+
+  const result = useLoad(JSON.stringify([workspaceId, view, month, search, cat, recon, page, version]), async () => {
     if (!allowed) throw new Error("no access");
     let query = supabase()
       .from("transactions")
@@ -72,11 +97,23 @@ function Transactions() {
       .range(page * PAGE, page * PAGE + PAGE - 1);
     if (view === "review") query = query.in("category_status", ["uncategorized", "suggested"]);
     if (view === "unmatched") query = query.eq("reconciliation_status", "unmatched");
+    if (CAT_STATES.includes(cat)) query = query.eq("category_status", cat);
+    // A name shows in the Category column only once it is settled, so only those lines match it.
+    else if (cat !== "all") query = query.eq("category_id", cat).in("category_status", ["rule", "confirmed"]);
+    if (recon === "matched" || recon === "unmatched") query = query.eq("reconciliation_status", recon);
+    if (recon === "ignored") query = query.eq("reconciliation_status", "ignored").neq("created_via", "manual");
+    if (recon === "manual") query = query.eq("reconciliation_status", "ignored").eq("created_via", "manual");
     if (search.trim()) query = query.ilike("description", `%${search.trim().replace(/[%_\\]/g, "\\$&")}%`);
     const { data, count, error } = await query;
     if (error) throw new Error(error.message);
     return { rows: (data ?? []) as unknown as TransactionRow[], total: count ?? 0 };
   }, { keep: true });
+
+  // A delete can leave the last page empty: step back to the new last page.
+  const data = result?.data;
+  useEffect(() => {
+    if (data && data.total > 0 && data.rows.length === 0 && page > 0) setPage(Math.ceil(data.total / PAGE) - 1);
+  }, [data, page]);
 
   // Categories, vendors and payment methods for the forms; loaded once, only for people who can write.
   const refs = useLoad(JSON.stringify(["refs", workspaceId, canWrite]), async () =>
@@ -99,6 +136,49 @@ function Transactions() {
     return m;
   };
   const ready = refs?.data ?? null;
+  const methods = ready
+    ? [...ready.methods, ...addedMethods.filter((a) => !ready.methods.some((m) => m.id === a.id))]
+      .sort((a, b) => a.name.localeCompare(b.name))
+    : [];
+  const addAccounts: AddAccounts = (done) => setAccountsFor({ done });
+
+  const missesSearch = (description: string) =>
+    !!search.trim() && !description.toLowerCase().includes(search.trim().toLowerCase());
+
+  /** After adding, clear any filter that would hide the new line, as switching month does, so it never seems to vanish. */
+  const showAdded = (saved: Saved) => {
+    if (cat !== "all" && cat !== saved.categoryId) setCat("all");
+    if (missesSearch(saved.description)) setSearch("");
+    // A cost added by hand is categorised, with no bank line to match.
+    if (view !== "all") setView("all");
+    if (recon !== "all" && recon !== "manual") setRecon("all");
+    setPage(0);
+    return showMonthOf(saved.occurredOn);
+  };
+
+  /**
+   * After an edit, stay on the same page, and if the Category filter no longer matches, follow the
+   * line to its new category. The search is the person's own words, so it stays; the message says so.
+   */
+  const showEdited = (saved: Saved) => {
+    // Saving with a category confirms it, so the line now shows that category's name.
+    const now = saved.categoryId ?? "uncategorized";
+    if (cat !== "all" && cat !== now) setCat(now);
+    return { month: showMonthOf(saved.occurredOn), hidden: missesSearch(saved.description) };
+  };
+
+  const catFilter = (showLabel = false) => (
+    <ColumnFilter label="Category" value={cat} onChange={(v) => changeFilter(() => setCat(v))} showLabel={showLabel}>
+      <option value="uncategorized">Needs category</option>
+      <option value="suggested">Suggestion to review</option>
+      {catList && <CategoryOptions groups={categoryGroups(catList)} />}
+    </ColumnFilter>
+  );
+  const reconFilter = (showLabel = false) => (
+    <ColumnFilter label="Reconciliation" value={recon} onChange={(v) => changeFilter(() => setRecon(v as ReconFilter))} showLabel={showLabel}>
+      {RECON_FILTERS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+    </ColumnFilter>
+  );
 
   return (
     <Page>
@@ -117,6 +197,8 @@ function Transactions() {
         <input className="field min-w-[12rem] flex-1 rounded-full bg-surface shadow-card sm:max-w-xs" type="search"
           placeholder="Search description" aria-label="Search description"
           value={search} onChange={(e) => changeFilter(() => setSearch(e.target.value))} />
+        {/* The column headings are hidden on phones, so their filters sit here instead. */}
+        <span className="flex gap-2 md:hidden">{catFilter(true)}{reconFilter(true)}</span>
       </div>
       <div role="status" aria-live="polite" className="empty:hidden">
         <AnimatePresence>
@@ -128,37 +210,55 @@ function Transactions() {
       </div>
       {!result && <Note>Loading transactions…</Note>}
       {result?.error && <Note tone="error">Could not load transactions: {result.error}</Note>}
-      {result?.data && (result.data.rows.length === 0 ? (
-        <Note>No transactions match these filters.</Note>
-      ) : (
+      {result?.data && (
         <>
           <TransactionsTable rows={result.data.rows} dim={result.stale}
+            filters={{ category: catFilter(), reconciliation: reconFilter() }}
+            empty={
+              <>
+                No transactions match these filters.
+                {(cat !== "all" || recon !== "all") && (
+                  <button type="button" className="ml-2 cursor-pointer font-medium text-primary-text underline underline-offset-2"
+                    onClick={() => changeFilter(() => { setCat("all"); setRecon("all"); })}>Clear column filters</button>
+                )}
+              </>
+            }
             onEdit={canWrite && ready ? setEditing : undefined} onDelete={canWrite && ready ? setDeleting : undefined} />
-          <div className="mt-3 flex items-center justify-between px-1 text-sm text-fg2">
-            <span>{page * PAGE + 1}–{page * PAGE + result.data.rows.length} of {result.data.total}</span>
-            <span className="flex gap-2">
-              <button className="btn-quiet btn-sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-              <button className="btn-quiet btn-sm" disabled={(page + 1) * PAGE >= result.data.total} onClick={() => setPage(page + 1)}>Next</button>
-            </span>
-          </div>
+          {result.data.total > 0 && (
+            <div className="mt-3 flex items-center justify-between px-1 text-sm text-fg2">
+              <span>{page * PAGE + 1}–{page * PAGE + result.data.rows.length} of {result.data.total}</span>
+              <span className="flex gap-2">
+                <button className="btn-quiet btn-sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+                <button className="btn-quiet btn-sm" disabled={(page + 1) * PAGE >= result.data.total} onClick={() => setPage(page + 1)}>Next</button>
+              </span>
+            </div>
+          )}
         </>
-      ))}
+      )}
 
       {ready && (
         <>
           <ExpenseDialog open={adding} onClose={() => setAdding(false)} workspaceId={workspaceId} userId={userId} refs={ready}
-            onSaved={(day) => {
+            methods={methods} onAddAccounts={addAccounts}
+            onSaved={(saved) => {
               setAdding(false);
-              refresh(`Expense added to ${monthLabel(showMonthOf(day))}.`);
+              refresh(`Expense added to ${monthLabel(showAdded(saved))}.`);
             }} />
           <EditDialog row={editing} onClose={() => setEditing(null)} workspaceId={workspaceId} refs={ready}
-            onSaved={(day) => {
-              const moved = editing && day.slice(0, 7) !== editing.occurred_on.slice(0, 7);
+            methods={methods} onAddAccounts={addAccounts}
+            onSaved={(saved) => {
+              const moved = editing && saved.occurredOn.slice(0, 7) !== editing.occurred_on.slice(0, 7);
               setEditing(null);
-              const m = showMonthOf(day);
-              refresh(moved ? `Changes saved. It is now in ${monthLabel(m)}.` : "Changes saved.");
+              const { month: m, hidden } = showEdited(saved);
+              refresh(`${moved ? `Changes saved. It is now in ${monthLabel(m)}.` : "Changes saved."}${hidden ? " It no longer matches your search." : ""}`);
             }}
             onDelete={(row) => { setEditing(null); setDeleting(row); }} />
+          <AccountsDialog open={!!accountsFor} onClose={() => setAccountsFor(null)} workspaceId={workspaceId} methods={methods}
+            onAdded={(added) => {
+              setAddedMethods((ms) => [...ms, ...added]);
+              accountsFor?.done(added);
+              setAccountsFor(null);
+            }} />
           <DeleteDialog row={deleting} onClose={() => setDeleting(null)} workspaceId={workspaceId}
             onDeleted={() => { setDeleting(null); refresh("Transaction deleted."); }} />
         </>

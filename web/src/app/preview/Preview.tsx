@@ -130,6 +130,7 @@ const dashboard: DashboardData = {
 const txn = (id: string, d: string, amt: number, dir: "in" | "out", desc: string, cs: TransactionRow["category_status"], rs: TransactionRow["reconciliation_status"], cat?: string, vendor?: string): TransactionRow => ({
   id, occurred_on: d, amount_minor: paise(amt), direction: dir, description: desc, external_ref: `REF-${id}`,
   notes: null, created_via: "import", category_id: null, category_status: cs, reconciliation_status: rs, categories: cat ? { name: cat } : null, vendors: vendor ? { name: vendor } : null,
+  payment_method_id: null, payment_methods: null,
 });
 const ledger: TransactionRow[] = [
   txn("a1", "2026-11-30", 48125, "in", "Razorpay settlement 28 Nov", "rule", "unmatched", "Product sales", "Razorpay"),

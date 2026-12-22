@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "motion/react";
-import { Pencil, Trash2 } from "lucide-react";
+import { Funnel, Pencil, Trash2 } from "lucide-react";
 import { dayLabel, moneyExact } from "@/lib/format";
 import { cardV } from "./kit";
 
@@ -19,9 +19,11 @@ export type TransactionRow = {
   reconciliation_status: "unmatched" | "matched" | "ignored";
   categories: { name: string } | null;
   vendors: { name: string } | null;
+  payment_method_id: string | null;
+  payment_methods: { name: string; masked_ref: string | null } | null;
 };
 export const TRANSACTION_COLUMNS =
-  "id, occurred_on, amount_minor, direction, description, notes, external_ref, created_via, category_id, category_status, reconciliation_status, categories(name), vendors(name)";
+  "id, occurred_on, amount_minor, direction, description, notes, external_ref, created_via, category_id, category_status, reconciliation_status, categories(name), vendors(name), payment_method_id, payment_methods(name, masked_ref)";
 
 const RECON = {
   matched: ["Matched", "bg-gain-tint text-gain"],
@@ -31,14 +33,57 @@ const RECON = {
 // A cost entered by hand has no bank line to match, by design.
 const MANUAL_RECON = ["No bank line", "bg-sunken text-fg2"] as const;
 
+/** What the Reconciliation column can show, and so what it can be filtered by. */
+export const RECON_FILTERS = [
+  { id: "matched", label: RECON.matched[0] },
+  { id: "unmatched", label: RECON.unmatched[0] },
+  { id: "ignored", label: RECON.ignored[0] },
+  { id: "manual", label: MANUAL_RECON[0] },
+] as const;
+export type ReconFilter = "all" | (typeof RECON_FILTERS)[number]["id"];
+
+/**
+ * A spreadsheet-style filter button for a column heading: a funnel over a native list, so it opens
+ * outside the scrolling table and works by keyboard. It is highlighted only while a choice other
+ * than All is in force; the choice itself shows when the list is open.
+ */
+export function ColumnFilter({ label, value, onChange, children, showLabel = false }: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  children: React.ReactNode;
+  /** Writes the column name beside the funnel, for phones, where the column headings are hidden. */
+  showLabel?: boolean;
+}) {
+  const active = value !== "all";
+  return (
+    <span className={`relative inline-flex flex-none items-center gap-1.5 rounded-full transition-colors duration-200 has-[:focus-visible]:shadow-[0_0_0_3px_var(--ring)]
+      ${showLabel ? "h-9 px-3.5 text-sm font-medium shadow-card" : "h-7 w-7 justify-center"}
+      ${active ? "bg-primary text-primary-fg" : `${showLabel ? "bg-surface text-fg2" : "text-fg3"} hover:bg-sunken hover:text-fg1`}`}>
+      <Funnel className="h-3.5 w-3.5" aria-hidden="true" fill={active ? "currentColor" : "none"} />
+      {showLabel && label}
+      <select aria-label={`Filter by ${label.toLowerCase()}${active ? " (filtered)" : ""}`} value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0">
+        <option value="all">All</option>
+        {children}
+      </select>
+    </span>
+  );
+}
+
 const iconBtn =
   "grid h-9 w-9 cursor-pointer place-items-center rounded-full text-fg2 transition-colors duration-200 hover:bg-sunken hover:text-fg1";
 
-export function TransactionsTable({ rows, onEdit, onDelete, dim }: {
+export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty }: {
   rows: TransactionRow[];
   onEdit?: (row: TransactionRow) => void;
   onDelete?: (row: TransactionRow) => void;
   dim?: boolean;
+  /** Filter buttons for the Category and Reconciliation headings. */
+  filters?: { category?: React.ReactNode; reconciliation?: React.ReactNode };
+  /** Shown in place of rows when there are none; the headings, and so the filters, stay. */
+  empty?: React.ReactNode;
 }) {
   const actions = !!(onEdit && onDelete);
   return (
@@ -50,14 +95,24 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim }: {
             <th className="px-4 py-3.5 font-medium">Date</th>
             <th className="px-4 py-3.5 font-medium">Description</th>
             {/* On phones these fold into the description cell, so the amount is never off-screen. */}
-            {["Category", "Vendor", "Reconciliation"].map((h) => (
-              <th key={h} className="hidden px-4 py-3.5 font-medium md:table-cell">{h}</th>
-            ))}
+            {(["Category", "Vendor", "Reconciliation"] as const).map((h) => {
+              const filter = h === "Category" ? filters?.category : h === "Reconciliation" ? filters?.reconciliation : null;
+              return (
+                <th key={h} className="hidden px-4 py-3.5 font-medium md:table-cell">
+                  {filter ? <span className="-my-1 inline-flex items-center gap-1">{h}{filter}</span> : h}
+                </th>
+              );
+            })}
             <th className="hidden px-4 py-3.5 text-right font-medium md:table-cell">Amount</th>
             {actions && <th className="sticky right-0 bg-surface px-3 py-3.5"><span className="sr-only">Actions</span></th>}
           </tr>
         </thead>
         <tbody>
+          {rows.length === 0 && (
+            <tr className="border-t border-line">
+              <td colSpan={7} className="px-4 py-8 text-center text-fg2">{empty ?? "No transactions."}</td>
+            </tr>
+          )}
           {rows.map((r) => {
             const [label, tone] = r.created_via === "manual" && r.reconciliation_status === "ignored"
               ? MANUAL_RECON : RECON[r.reconciliation_status];
