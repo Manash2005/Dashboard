@@ -6,10 +6,10 @@ export { todayIST };
 
 export const CHANNELS = [
   { id: "all", label: "All channels" },
-  { id: "shopify", label: "Shopify" },
+  { id: "shopify", label: "Online" },
   { id: "amazon", label: "Amazon" },
   { id: "b2b", label: "B2B" },
-  { id: "offline", label: "Offline events" },
+  { id: "offline", label: "Offline" },
 ] as const;
 export type Channel = (typeof CHANNELS)[number]["id"];
 

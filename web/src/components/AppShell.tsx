@@ -149,31 +149,30 @@ function TabBar({ groups, active, onSignOut }: {
 }) {
   const items = groups.flatMap((g) => g.items);
   const cell = (on: boolean) =>
-    `relative flex h-14 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-full text-[11.5px] font-semibold leading-none transition-colors sm:text-[12.5px] ${on ? "text-primary-fg" : "text-fg2 hover:text-fg1"}`;
+    `relative flex h-14 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold leading-none transition-colors sm:text-[12.5px] ${on ? "text-primary-fg" : "text-fg2 hover:text-fg1"}`;
 
   return (
     <nav aria-label="Primary" className="fixed inset-x-0 bottom-3 z-40 flex justify-center px-4 pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <ul className="grid w-full max-w-[380px] gap-1 rounded-full bg-surface p-1.5 shadow-[0_0_0_1px_var(--border),0_18px_40px_-14px_rgb(19_26_21/0.35)]"
-        style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))` }}>
-        {items.map(({ href, to, label, icon: Icon }) => {
+      <ul className="grid w-full max-w-[440px] gap-0.5 rounded-full bg-surface p-1.5 shadow-[0_0_0_1px_var(--border),0_18px_40px_-14px_rgb(19_26_21/0.35)]"
+        style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr)) 2.75rem` }}>
+        {items.map(({ href, to, label, short, icon: Icon }) => {
           const on = active.startsWith(href);
           return (
             <li key={href}>
-              <Link href={to} aria-current={on ? "page" : undefined} className={cell(on)}>
+              <Link href={to} aria-current={on ? "page" : undefined} aria-label={label} className={cell(on)}>
                 {on && (
                   <motion.span layoutId="tab-pill" className="absolute inset-0 rounded-full bg-gradient-to-b from-[var(--forest-700)] to-[var(--forest-950)]"
                     transition={{ type: "spring", bounce: 0, duration: 0.45 }} />
                 )}
                 <Icon className="relative h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
-                <span className="relative">{label}</span>
+                <span className="relative max-w-full truncate px-0.5" aria-hidden="true">{short ?? label}</span>
               </Link>
             </li>
           );
         })}
         <li>
-          <button type="button" onClick={onSignOut} className={cell(false)}>
+          <button type="button" onClick={onSignOut} className={cell(false)} aria-label="Sign out" title="Sign out">
             <LogOut className="relative h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
-            <span className="relative">Sign out</span>
           </button>
         </li>
       </ul>

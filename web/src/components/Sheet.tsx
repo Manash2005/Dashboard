@@ -55,7 +55,7 @@ export function Field({ label, hint, children, className = "" }: {
   className?: string;
 }) {
   return (
-    <label className={`grid content-start gap-1.5 text-sm ${className}`}>
+    <label className={`grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-1.5 text-sm ${className}`}>
       <span className="font-medium text-fg2">{label}</span>
       {children}
       {hint && <span className="text-xs text-fg3">{hint}</span>}

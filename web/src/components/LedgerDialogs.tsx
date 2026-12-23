@@ -4,8 +4,12 @@ import { Lock, Plus, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { dayLabel, earliestEntryDate, moneyExact } from "@/lib/format";
 import {
-  EXPENSE_TYPES, addBankAccounts, addExpense, addSubCategory, categoryGroups, deleteTransaction, methodLabel, parseRupees,
-  rupeesText, todayIST, updateTransaction, type Category, type ExpenseType, type LedgerRefs, type PaymentMethod,
+  ACCOUNT_GROUPS, CHANNEL_CHOICES, STRUCTURE_KEYS, landsIn, optionIndex, type AccountGroup, type AccountOption,
+} from "@/lib/accounts";
+import {
+  addBankAccounts, addExpense, addSubCategory, categoryGroups, deleteTransaction, methodLabel,
+  parseRupees, recordStockPurchase, rupeesText, todayIST, updateTransaction,
+  type Category, type LedgerRefs, type PaymentMethod, type PaymentStatus,
 } from "@/lib/ledger";
 import { Field, Sheet } from "./Sheet";
 import type { TransactionRow } from "./TransactionsTable";
@@ -21,6 +25,57 @@ export function CategoryOptions({ groups }: { groups: ReturnType<typeof category
           {items.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </optgroup>
       ))}
+    </>
+  );
+}
+
+/**
+ * Every category a line can go to: the new structure group by group (each option with its
+ * sub-categories), then income and transfers, then the older categories still in use.
+ */
+export function StructureOptions({ categories, keepId }: { categories: Category[]; keepId?: string | null }) {
+  const index = optionIndex(categories);
+  const inStructure = new Set<string>();
+  const groups = ACCOUNT_GROUPS.map((g) => ({
+    g,
+    items: g.options.flatMap((o) => {
+      const cat = index.optionCategory(o.key);
+      if (!cat) return [];
+      const subs = index.subsOf(o.key);
+      [cat, ...subs].forEach((c) => inStructure.add(c.id));
+      return [{ id: cat.id, label: subs.length ? `${o.label} (general)` : o.label },
+        ...subs.map((c) => ({ id: c.id, label: `${o.label} · ${c.name}` }))];
+    }),
+  }));
+  categories.filter((c) => STRUCTURE_KEYS.has(c.system_key ?? "")).forEach((c) => inStructure.add(c.id));
+  const rest = categoryGroups(categories.filter((c) => !inStructure.has(c.id)));
+  const income = rest.filter((r) => r.root.kind === "revenue" || r.root.kind === "transfer");
+  const older = rest.filter((r) => !(r.root.kind === "revenue" || r.root.kind === "transfer"))
+    // older cost categories stay listed only while the line being edited uses one of them
+    .filter((r) => !keepId || r.root.id === keepId || r.items.some((c) => c.id === keepId));
+  return (
+    <>
+      {groups.map(({ g, items }) => items.length > 0 && (
+        <optgroup key={g.key} label={g.label}>
+          {items.map((i) => <option key={i.id} value={i.id}>{i.label}</option>)}
+        </optgroup>
+      ))}
+      {income.length > 0 && (
+        <optgroup label="Income & transfers">
+          {income.flatMap(({ root, items }) => [
+            <option key={root.id} value={root.id}>{root.name}</option>,
+            ...items.map((c) => <option key={c.id} value={c.id}>{`${root.name} · ${c.name}`}</option>),
+          ])}
+        </optgroup>
+      )}
+      {older.length > 0 && (
+        <optgroup label="Older categories (to move)">
+          {older.flatMap(({ root, items }) => [
+            <option key={root.id} value={root.id}>{root.name}</option>,
+            ...items.map((c) => <option key={c.id} value={c.id}>{`${root.name} · ${c.name}`}</option>),
+          ])}
+        </optgroup>
+      )}
     </>
   );
 }
@@ -111,8 +166,124 @@ function Problem({ text }: { text: string | null }) {
 /** Where a saved line now sits, so the page can keep it in view. */
 export type Saved = { occurredOn: string; categoryId: string | null; description: string; paymentMethodId: string | null };
 
-export function ExpenseDialog({ open, onClose, onSaved, workspaceId, userId, refs, methods, onAddAccounts }: {
+const CHIP = "flex min-h-11 cursor-pointer items-center rounded-xl bg-sunken px-3.5 py-2 text-left font-medium text-fg2 transition-colors hover:text-fg1 has-[:checked]:bg-primary-tint has-[:checked]:text-primary-text has-[:checked]:shadow-[inset_0_0_0_1.5px_var(--primary)] has-[:focus-visible]:shadow-[0_0_0_3px_var(--ring)]";
+
+/** Channels that split costs: only order and marketing costs can belong to one channel. */
+const splitsByChannel = (group: AccountGroup) => group.key === "g_selling" || group.key === "g_marketing";
+
+/** Paid or To pay: a bill not paid yet counts in the MIS now and in cash once it is paid. */
+function PaidStatus({ value, onChange, name }: { value: PaymentStatus; onChange: (v: PaymentStatus) => void; name: string }) {
+  return (
+    <fieldset className="grid content-start gap-1.5 text-sm">
+      <legend className="mb-1.5 font-medium text-fg2">Status</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {([["paid", "Paid"], ["to_pay", "To pay"]] as const).map(([id, label]) => (
+          <label key={id} className={CHIP}>
+            <input type="radio" name={name} value={id} checked={value === id} className="sr-only" onChange={() => onChange(id)} />
+            {label}
+          </label>
+        ))}
+      </div>
+      {value === "to_pay" && <span className="text-xs text-fg3">Counts in the MIS on its date, and in cash once you mark it paid under Accounting.</span>}
+    </fieldset>
+  );
+}
+
+function ChannelFields({ channel, setChannel, eventName, setEventName, showChannel, showEvent, listId, events }: {
+  channel: string; setChannel: (v: string) => void; eventName: string; setEventName: (v: string) => void;
+  showChannel: boolean; showEvent: boolean; listId: string; events: string[];
+}) {
+  if (!showChannel && !showEvent) return null;
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      {showChannel && (
+        <Field label="Channel" hint={channel === "common" ? "Shared by every channel; not split." : "Counts in this channel's figures."}>
+          <select className="field cursor-pointer" value={channel} onChange={(e) => setChannel(e.target.value)}>
+            {CHANNEL_CHOICES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+          </select>
+        </Field>
+      )}
+      {showEvent && (
+        <Field label="Event name" hint="Lines with the same name add up to the cost of that event.">
+          <input className="field" list={listId} value={eventName} onChange={(e) => setEventName(e.target.value)} maxLength={120}
+            placeholder="e.g. Dilli Haat, March" autoComplete="off" />
+          <datalist id={listId}>{events.map((e) => <option key={e} value={e} />)}</datalist>
+        </Field>
+      )}
+    </div>
+  );
+}
+
+/** A plain number of rupees, or zero when left blank; null when it is not an amount. */
+const optionalRupees = (text: string) => (text.trim() === "" ? 0 : parseRupees(text));
+
+function StockFields({ refs, methods, onAddAccounts, date, vendor, setVendor, methodId, setMethodId, status, onSave, onClose, busy }: {
+  refs: LedgerRefs; methods: PaymentMethod[]; onAddAccounts: AddAccounts; date: string;
+  vendor: string; setVendor: (v: string) => void; methodId: string; setMethodId: (v: string) => void;
+  status: PaymentStatus; busy: boolean; onClose: () => void;
+  onSave: (p: { invoiceNo: string; invoiceTotalMinor: number; gstMinor: number; gstClaimed: boolean }) => Promise<string | null>;
+}) {
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [total, setTotal] = useState("");
+  const [gst, setGst] = useState("");
+  const [claimed, setClaimed] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const save = async () => {
+    const totalMinor = parseRupees(total);
+    if (!totalMinor) return setProblem(total.trim() ? amountProblem(total) : "Enter the invoice total.");
+    const gstMinor = optionalRupees(gst);
+    if (gstMinor === null) return setProblem("Enter the GST in rupees, or leave it blank.");
+    if (gstMinor >= totalMinor) return setProblem("The GST must be less than the invoice total.");
+    if (claimed && gstMinor === 0) return setProblem("Enter the GST on the invoice to claim its credit.");
+    const badDate = dateProblem(date);
+    if (badDate) return setProblem(badDate);
+    setProblem(await onSave({ invoiceNo, invoiceTotalMinor: totalMinor, gstMinor, gstClaimed: claimed }));
+  };
+
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Supplier"><VendorInput refs={refs} value={vendor} onChange={setVendor} id="stock-vendors" /></Field>
+        <Field label="Invoice no (optional)">
+          <input className="field" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} maxLength={60} placeholder="e.g. ST/2026/118" autoComplete="off" />
+        </Field>
+        <Field label="Invoice total (₹)" hint="Everything on the invoice, GST included.">
+          <input className="field tabular-nums" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value)} placeholder="0.00" autoComplete="off" />
+        </Field>
+        <Field label="GST on the invoice (₹)">
+          <input className="field tabular-nums" inputMode="decimal" value={gst} onChange={(e) => setGst(e.target.value)} placeholder="0" autoComplete="off" />
+        </Field>
+      </div>
+      <fieldset className="grid content-start gap-1.5 text-sm">
+        <legend className="mb-1.5 font-medium text-fg2">Claim GST credit</legend>
+        <div className="grid grid-cols-2 gap-2 sm:max-w-[20rem]">
+          {([[true, "Yes"], [false, "No"]] as const).map(([v, label]) => (
+            <label key={label} className={CHIP}>
+              <input type="radio" name="stock-gst-claim" checked={claimed === v} className="sr-only" onChange={() => setClaimed(v)} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <span className="text-xs text-fg3">
+          {claimed ? "The GST is saved on its own as GST paid; the rest is the stock purchase." : "The whole invoice total is the stock purchase."}
+        </span>
+      </fieldset>
+      <PaidWith methods={methods} value={methodId} onChange={setMethodId} onAddAccounts={onAddAccounts} />
+      {status === "to_pay" && <p className="text-xs text-fg3">It shows under To pay on the Accounting page until you mark it paid.</p>}
+      <Problem text={problem} />
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-quiet" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save stock purchase"}</button>
+      </div>
+    </div>
+  );
+}
+
+export function ExpenseDialog({ open, onClose, onSaved, workspaceId, userId, refs, methods, onAddAccounts, initialGroup }: {
   open: boolean;
+  /** The group picked when the form opens, e.g. "g_stock" from Accounting. */
+  initialGroup?: string;
   onClose: () => void;
   onSaved: (saved: Saved) => void;
   workspaceId: string;
@@ -123,14 +294,15 @@ export function ExpenseDialog({ open, onClose, onSaved, workspaceId, userId, ref
 }) {
   return (
     <Sheet open={open} onClose={onClose} title="Add expense"
-      sub="For costs that no connector brings in: travel, influencers, commissions and other variable costs.">
-      <ExpenseForm onClose={onClose} onSaved={onSaved} workspaceId={workspaceId} userId={userId} refs={refs}
-        methods={methods} onAddAccounts={onAddAccounts} />
+      sub="Costs no connector brings in: pick where it belongs, and the MIS and Accounting pages add it up.">
+      <ExpenseForm key={initialGroup ?? "any"} onClose={onClose} onSaved={onSaved} workspaceId={workspaceId} userId={userId} refs={refs}
+        methods={methods} onAddAccounts={onAddAccounts} initialGroup={initialGroup} />
     </Sheet>
   );
 }
 
-function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs, methods, onAddAccounts }: {
+function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs, methods, onAddAccounts, initialGroup }: {
+  initialGroup?: string;
   onClose: () => void;
   onSaved: (saved: Saved) => void;
   workspaceId: string;
@@ -139,39 +311,59 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs, methods, onA
   methods: PaymentMethod[];
   onAddAccounts: AddAccounts;
 }) {
-  const [type, setType] = useState<ExpenseType>("travel");
+  const start = ACCOUNT_GROUPS.find((g) => g.key === initialGroup) ?? ACCOUNT_GROUPS[0];
+  const [groupKey, setGroupKey] = useState(start.key);
+  const [optionKey, setOptionKey] = useState(start.options[0].key);
+  const [subId, setSubId] = useState("");
+  const [newSub, setNewSub] = useState("");
+  const [channel, setChannel] = useState("common");
+  const [eventName, setEventName] = useState("");
+  const [status, setStatus] = useState<PaymentStatus>("paid");
   const [date, setDate] = useState(todayIST());
   const [amount, setAmount] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [newCategory, setNewCategory] = useState("");
   const [vendor, setVendor] = useState("");
   const [methodId, setMethodId] = useState("");
   const [description, setDescription] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const lock = useLock();
+    const lock = useLock();
 
-  const spec = EXPENSE_TYPES.find((t) => t.id === type)!;
-  const groups = categoryGroups(refs.categories, spec.roots);
-  const singleRoot: Category | undefined = groups.length === 1 ? groups[0].root : undefined;
+  const index = optionIndex(refs.categories);
+  const group = ACCOUNT_GROUPS.find((g) => g.key === groupKey)!;
+  const option = group.options.find((o) => o.key === optionKey) ?? group.options[0];
+  const optionCat = index.optionCategory(option.key);
+  const subs = index.subsOf(option.key);
+  const isEvent = option.key === "mkt_offline_events";
+  const showChannel = splitsByChannel(group);
+  const pickGroup = (g: AccountGroup) => {
+    setGroupKey(g.key); pickOption(g.options[0]);
+    if (!splitsByChannel(g)) setChannel("common");
+  };
+  const pickOption = (o: AccountOption) => {
+    setOptionKey(o.key); setSubId(""); setNewSub("");
+    setChannel(o.key === "mkt_offline_events" ? "offline" : "common");
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!optionCat) return setProblem("This workspace does not have this option yet. Reload the page and try again.");
     const amountMinor = parseRupees(amount);
     if (!amountMinor) return setProblem(amountProblem(amount));
     const badDate = dateProblem(date);
     if (badDate) return setProblem(badDate);
-    if (!categoryId) return setProblem("Choose a category.");
-    if (categoryId === NEW && !newCategory.trim()) return setProblem("Name the new category.");
+    if (subId === NEW && !newSub.trim()) return setProblem("Name the new sub-category.");
     if (!description.trim()) return setProblem("Say what the expense was for.");
     if (!lock.take()) return;
     setBusy(true);
     setProblem(null);
     try {
-      const catId = categoryId === NEW ? (await addSubCategory(workspaceId, refs, singleRoot!, newCategory)).id : categoryId;
+      const catId = subId === NEW ? (await addSubCategory(workspaceId, refs, optionCat, newSub)).id : subId || optionCat.id;
       await addExpense(workspaceId, userId, refs, {
         occurredOn: date, amountMinor, categoryId: catId, vendor, paymentMethodId: methodId, description, notes,
+        direction: option.moneyIn ? "in" : "out",
+        channel: showChannel ? channel : "common", eventName: isEvent || channel === "offline" ? eventName : "",
+        paymentStatus: option.moneyIn ? "paid" : status,
       });
       onSaved({ occurredOn: date, categoryId: catId, description: description.trim(), paymentMethodId: methodId || null });
     } catch (err) {
@@ -181,71 +373,118 @@ function ExpenseForm({ onClose, onSaved, workspaceId, userId, refs, methods, onA
     }
   };
 
+  // A stock invoice: saved as its Stock purchase line (and GST paid line when the credit is claimed).
+  const saveStock = async (p: { invoiceNo: string; invoiceTotalMinor: number; gstMinor: number; gstClaimed: boolean }) => {
+    if (!lock.take()) return null;
+    setBusy(true);
+    try {
+      const saved = await recordStockPurchase(workspaceId, refs, {
+        purchasedOn: date, ...p, vendor, paymentMethodId: methodId, paymentStatus: status, notes,
+      });
+      onSaved({ occurredOn: date, categoryId: optionCat?.id ?? null, description: `Stock purchase ${moneyExact(saved.invoice_total_minor)}`, paymentMethodId: methodId || null });
+      return null;
+    } catch (err) {
+      setBusy(false);
+      lock.release();
+      return (err as Error).message;
+    }
+  };
+
+  const isStock = option.key === "stock_purchase";
   return (
     <form onSubmit={submit} noValidate className="grid gap-4">
       <fieldset className="grid gap-1.5 text-sm">
-        <legend className="mb-1.5 font-medium text-fg2">Type</legend>
+        <legend className="mb-1.5 font-medium text-fg2">Group</legend>
         <div className="grid grid-cols-2 gap-2">
-          {EXPENSE_TYPES.map((t) => (
-            <label key={t.id}
-              className="flex min-h-11 cursor-pointer items-center rounded-xl bg-sunken px-3.5 py-2 font-medium text-fg2 transition-colors hover:text-fg1 has-[:checked]:bg-primary-tint has-[:checked]:text-primary-text has-[:checked]:shadow-[inset_0_0_0_1.5px_var(--primary)] has-[:focus-visible]:shadow-[0_0_0_3px_var(--ring)]">
-              <input type="radio" name="expense-type" value={t.id} checked={type === t.id} className="sr-only"
-                onChange={() => { setType(t.id); setCategoryId(""); setNewCategory(""); }} />
-              {t.label}
+          {ACCOUNT_GROUPS.map((g) => (
+            <label key={g.key} className={CHIP}>
+              <input type="radio" name="expense-group" value={g.key} checked={groupKey === g.key} className="sr-only" onChange={() => pickGroup(g)} />
+              <span className="grid">
+                <span>{g.label}</span>
+                <span className="text-xs font-normal text-fg3">{g.plain}</span>
+              </span>
             </label>
           ))}
         </div>
-        <span className="text-xs text-fg3">{spec.hint}</span>
       </fieldset>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Date">
-          <input className="field" type="date" value={date} min={earliestEntryDate()} max={todayIST()} onChange={(e) => setDate(e.target.value)} required />
-        </Field>
-        <Field label="Amount (₹)">
-          <input className="field tabular-nums" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
-            placeholder="0.00" required autoComplete="off" />
-        </Field>
-      </div>
+      {group.options.length > 1 && (
+        <fieldset className="grid gap-1.5 text-sm">
+          <legend className="mb-1.5 font-medium text-fg2">Option</legend>
+          <div className="flex flex-wrap gap-2">
+            {group.options.map((o) => (
+              <label key={o.key} className={`${CHIP} min-h-9 rounded-full py-1.5`}>
+                <input type="radio" name="expense-option" value={o.key} checked={option.key === o.key} className="sr-only" onChange={() => pickOption(o)} />
+                {o.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      <p className="text-xs text-fg3">{option.hint} <span className="text-fg2">Lands in: {group.lands} → {option.label}.</span></p>
 
-      <Field label="Category">
-        <select className="field cursor-pointer" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} required>
-          <option value="" disabled>Choose…</option>
-          <CategoryOptions groups={groups} />
-          {singleRoot && <option value={NEW}>+ New category…</option>}
-        </select>
-      </Field>
-      {categoryId === NEW && singleRoot && (
-        <Field label={`New category under ${singleRoot.name}`} hint="It becomes a choice for the next expense too.">
-          <input className="field" value={newCategory} onChange={(e) => setNewCategory(e.target.value)} maxLength={60}
-            placeholder={type === "commission" ? "e.g. Distributor commission" : "e.g. Warehouse loading"} autoFocus />
-        </Field>
+      {!isStock && (
+        <>
+          <Field label="Sub-category (optional)" hint="Only for your own view: the MIS adds up by option, so a sub-category never changes the totals.">
+            <select className="field cursor-pointer" value={subId} onChange={(e) => setSubId(e.target.value)}>
+              <option value="">{option.label} (general)</option>
+              {subs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              <option value={NEW}>+ New sub-category…</option>
+            </select>
+          </Field>
+          {subId === NEW && (
+            <Field label={`New sub-category under ${option.label}`} hint="It becomes a choice for the next expense too.">
+              <input className="field" value={newSub} onChange={(e) => setNewSub(e.target.value)} maxLength={60} placeholder={option.example} autoFocus />
+            </Field>
+          )}
+          <ChannelFields channel={channel} setChannel={setChannel} eventName={eventName} setEventName={setEventName}
+            showChannel={showChannel} showEvent={isEvent || channel === "offline"} listId="expense-events" events={refs.events} />
+        </>
       )}
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Paid to">
-          <VendorInput refs={refs} value={vendor} onChange={setVendor} id="expense-vendors" />
+        <Field label={status === "to_pay" && !option.moneyIn ? "Bill date" : "Date"}>
+          <input className="field" type="date" value={date} min={earliestEntryDate()} max={todayIST()} onChange={(e) => setDate(e.target.value)} required />
         </Field>
-        <PaidWith methods={methods} value={methodId} onChange={setMethodId} onAddAccounts={onAddAccounts} />
+        {!option.moneyIn && <PaidStatus value={status} onChange={setStatus} name="expense-status" />}
       </div>
 
-      <Field label="What was it for">
-        <input className="field" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200}
-          placeholder="e.g. Flights to Mumbai trade show" required />
-      </Field>
-      <Field label="Notes (optional)">
-        <textarea className="field h-auto min-h-20 py-2.5" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} />
-      </Field>
+      {isStock ? (
+        <StockFields refs={refs} methods={methods} onAddAccounts={onAddAccounts} date={date}
+          vendor={vendor} setVendor={setVendor} methodId={methodId} setMethodId={setMethodId} status={status}
+          busy={busy} onSave={saveStock} onClose={onClose} />
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Amount (₹)">
+              <input className="field tabular-nums" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00" required autoComplete="off" />
+            </Field>
+            <Field label={option.moneyIn ? "Received from" : "Paid to"}>
+              <VendorInput refs={refs} value={vendor} onChange={setVendor} id="expense-vendors" />
+            </Field>
+          </div>
+          <PaidWith methods={methods} value={methodId} onChange={setMethodId} onAddAccounts={onAddAccounts} />
 
-      <p className="rounded-xl bg-attention-tint px-3.5 py-2.5 text-sm text-attention">
-        If this payment also shows up as a line in an imported bank statement, categorize that line instead.
-        Adding it here as well would count it twice.
-      </p>
-      <Problem text={problem} />
-      <div className="flex justify-end gap-2">
-        <button type="button" className="btn-quiet" onClick={onClose}>Cancel</button>
-        <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Adding…" : "Add expense"}</button>
-      </div>
+          <Field label="What was it for">
+            <input className="field" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200}
+              placeholder="e.g. Flights to Mumbai trade show" required />
+          </Field>
+          <Field label="Notes (optional)">
+            <textarea className="field h-auto min-h-20 py-2.5" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} />
+          </Field>
+
+          <p className="rounded-xl bg-attention-tint px-3.5 py-2.5 text-sm text-attention">
+            If this payment also shows up as a line in an imported bank statement, categorize that line instead.
+            Adding it here as well would count it twice.
+          </p>
+          <Problem text={problem} />
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-quiet" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Adding…" : option.moneyIn ? "Add money in" : "Add expense"}</button>
+          </div>
+        </>
+      )}
     </form>
   );
 }
@@ -282,7 +521,9 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
   methods: PaymentMethod[];
   onAddAccounts: AddAccounts;
 }) {
-  const locked = row.created_via === "import" || row.created_via === "connector";
+  // A stock purchase line carries the total of its purchase record: change it by deleting and re-entering.
+  const stockLine = row.stock_purchase === true;
+  const locked = row.created_via === "import" || row.created_via === "connector" || stockLine;
   const [date, setDate] = useState(row.occurred_on);
   const [amount, setAmount] = useState(rupeesText(row.amount_minor));
   const [categoryId, setCategoryId] = useState(row.category_id ?? "");
@@ -290,11 +531,28 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
   const [methodId, setMethodId] = useState(row.payment_method_id ?? "");
   const [description, setDescription] = useState(row.description ?? "");
   const [notes, setNotes] = useState(row.notes ?? "");
+  const [channel, setChannel] = useState(row.channel ?? "common");
+  const [eventName, setEventName] = useState(row.event_name ?? "");
+  const [status, setStatus] = useState<PaymentStatus>(row.payment_status ?? "paid");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const lock = useLock();
-  const groups = categoryGroups(refs.categories);
+  const index = optionIndex(refs.categories);
   const unconfirmed = row.category_status === "suggested" || row.category_status === "uncategorized";
+  const optionKey = index.keyOf(categoryId);
+  const where = landsIn(optionKey);
+  const group = where?.option?.group;
+  const isOut = row.direction === "out";
+  const showChannel = isOut && !!group && (group.key === "g_selling" || group.key === "g_marketing");
+  const showEvent = isOut && (optionKey === "mkt_offline_events" || channel === "offline");
+  const suggested = row.suggested_category_id && row.suggested_category_id !== categoryId
+    ? index.byId.get(row.suggested_category_id) : undefined;
+  const suggestedKey = suggested ? index.keyOf(suggested.id) : null;
+  /** Picking Offline events makes the line an offline cost, as in the Add form. */
+  const pickCategory = (id: string) => {
+    setCategoryId(id);
+    if (index.keyOf(id) === "mkt_offline_events" && channel === "common") setChannel("offline");
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -317,6 +575,8 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
         confirmCategory: !!categoryId && (categoryId !== row.category_id || unconfirmed),
         vendor, description, notes,
         paymentMethodId: methodId === (row.payment_method_id ?? "") ? undefined : methodId || null,
+        tags: isOut ? { channel: showChannel ? channel : "common", eventName: showEvent ? eventName : "", paymentStatus: status } : undefined,
+        paidOn: isOut && status === "paid" && row.payment_status === "to_pay" ? todayIST() : undefined,
       });
       onSaved({
         occurredOn: locked ? row.occurred_on : date, categoryId: categoryId || null, description: description.trim(),
@@ -341,7 +601,9 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
           </div>
           <p className="flex max-w-[15rem] items-start gap-1.5 text-xs text-fg3">
             <Lock className="mt-px h-3.5 w-3.5 flex-none" aria-hidden="true" />
-            Amount and date come from {SOURCE[row.created_via]}, so they stay as the source reported them.
+            {stockLine
+              ? "Amount and date come from its stock purchase. To change them, delete this line and record the purchase again."
+              : `Amount and date come from ${SOURCE[row.created_via]}, so they stay as the source reported them.`}
           </p>
         </div>
       ) : (
@@ -355,12 +617,28 @@ function EditForm({ row, onClose, onSaved, onDelete, workspaceId, refs, methods,
         </div>
       )}
 
-      <Field label="Category" hint={row.category_status === "suggested" && categoryId === row.category_id ? "Suggested. Saving confirms it." : undefined}>
-        <select className="field cursor-pointer" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+      {suggested && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-info-tint px-3.5 py-2.5 text-sm text-info">
+          <span>Suggested new home: <strong>{landsIn(suggestedKey)?.option?.label ?? suggested.name}{suggested.system_key ? "" : ` · ${suggested.name}`}</strong>. It stays where it is until you choose.</span>
+          <button type="button" className="btn-quiet btn-sm" onClick={() => pickCategory(suggested.id)}>Use it</button>
+        </div>
+      )}
+      <Field label="Category" hint={
+        row.category_status === "suggested" && categoryId === row.category_id ? "Suggested. Saving confirms it."
+          : where?.option ? `Lands in: ${where.option.group.lands} → ${where.option.label}.`
+            : where?.older ? "An older category: it counts under Operating Expenses, as older categories to confirm, until you move it." : undefined}>
+        <select className="field cursor-pointer" value={categoryId} onChange={(e) => pickCategory(e.target.value)}>
           {!row.category_id && <option value="">Needs category</option>}
-          <CategoryOptions groups={groups} />
+          <StructureOptions categories={refs.categories} keepId={row.category_id} />
         </select>
       </Field>
+      {isOut && (
+        <>
+          <ChannelFields channel={channel} setChannel={setChannel} eventName={eventName} setEventName={setEventName}
+            showChannel={showChannel} showEvent={showEvent} listId="edit-events" events={refs.events} />
+          <PaidStatus value={status} onChange={setStatus} name="edit-status" />
+        </>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label={row.direction === "in" ? "Received from" : "Paid to"}>
           <VendorInput refs={refs} value={vendor} onChange={setVendor} id="edit-vendors" />
@@ -554,6 +832,12 @@ export function DeleteDialog({ row, onClose, onDeleted, workspaceId }: {
           </div>
           {row.created_via === "connector" && (
             <p className="text-sm text-fg2">Later syncs from the connector will not bring this line back.</p>
+          )}
+          {row.stock_purchase === true && (
+            <p className="rounded-xl bg-attention-tint px-3.5 py-2.5 text-sm text-attention">
+              This line belongs to a stock purchase. Deleting it removes the whole invoice, its GST paid line too when
+              the GST credit was claimed. Record the invoice again to correct it.
+            </p>
           )}
           <Problem text={problem} />
           <div className="flex justify-end gap-2">

@@ -13,12 +13,14 @@ import { cardV, CardTitle, E_OUT, E_P4 } from "./kit";
 export type Table = { columns: string[]; rows: string[][] };
 
 /** A card holding one chart, with its numbers one click away as a table. */
-export function ChartCard({ title, sub, tag, table, className = "", style, children, actions }: {
+export function ChartCard({ title, sub, tag, table, tableView, className = "", style, children, actions }: {
   title: string;
   sub?: string;
   /** Says when the card ignores a filter, e.g. "All channels". */
   tag?: string;
   table?: Table;
+  /** A richer table (expandable rows, info buttons) shown by "Show table" instead of `table`. */
+  tableView?: React.ReactNode;
   className?: string;
   style?: React.CSSProperties;
   actions?: React.ReactNode;
@@ -40,14 +42,14 @@ export function ChartCard({ title, sub, tag, table, className = "", style, child
         </div>
         <div className="flex items-center gap-2">
           {actions}
-          {table && (
+          {(table || tableView) && (
             <button className="btn-quiet btn-sm" aria-pressed={showTable} onClick={() => setShowTable(!showTable)}>
               {showTable ? "Show chart" : "Show table"}
             </button>
           )}
         </div>
       </div>
-      {showTable && table ? <DataTable table={table} /> : children}
+      {showTable && tableView ? tableView : showTable && table ? <DataTable table={table} /> : children}
     </motion.section>
   );
 }
@@ -188,8 +190,9 @@ export function HBars({ rows, format, compareName, higherIsBetter = true, tone =
   higherIsBetter?: boolean;
   tone?: "forest" | "loss";
 }) {
-  const max = Math.max(1, ...rows.flatMap((r) => [r.value, r.compare ?? 0]));
-  const w = (v: number) => `${Math.max(0, (v / max) * 100)}%`;
+  // Bars are sized by amount; a value below zero (a loss) is drawn in loss red, never as an empty bar.
+  const max = Math.max(1, ...rows.flatMap((r) => [Math.abs(r.value), Math.abs(r.compare ?? 0)]));
+  const w = (v: number) => `${(Math.abs(v) / max) * 100}%`;
   return (
     <ul className="mt-4 grid gap-3.5">
       {rows.map((r, i) => (
@@ -198,14 +201,14 @@ export function HBars({ rows, format, compareName, higherIsBetter = true, tone =
             <span className="min-w-0 truncate font-medium">{r.label}</span>
             <span className="flex flex-none items-baseline gap-2 tabular-nums">
               {r.compare != null && <Delta now={r.value} then={r.compare} higherIsBetter={higherIsBetter} />}
-              <span className="font-semibold">{format(r.value)}</span>
+              <span className={`font-semibold ${r.value < 0 ? "text-loss" : ""}`}>{format(r.value)}</span>
             </span>
           </div>
           <div className="grid gap-1">
             <span className="relative h-2.5 overflow-hidden rounded-full bg-sunken">
               <motion.span initial={{ width: 0 }} animate={{ width: w(r.value) }}
                 transition={{ duration: 0.9, ease: E_P4, delay: 0.2 + i * 0.04 }}
-                className={`absolute inset-y-0 left-0 rounded-full ${tone === "loss" ? "bg-loss" : "bg-[var(--chart-1)]"}`} />
+                className={`absolute inset-y-0 left-0 rounded-full ${tone === "loss" || r.value < 0 ? "bg-loss" : "bg-[var(--chart-1)]"}`} />
             </span>
             {r.compare != null && (
               <span className="relative h-1.5" title={compareName ? `${compareName}: ${format(r.compare)}` : undefined}>

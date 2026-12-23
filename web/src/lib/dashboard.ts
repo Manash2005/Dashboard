@@ -1,4 +1,4 @@
-import { addMonths, monthEnd } from "./format";
+import { addMonths, monthEnd, todayIST } from "./format";
 import { metric, monthly, rows, tiles, type Tile } from "./overview";
 import { supabase } from "./supabase";
 
@@ -18,10 +18,30 @@ export type DashboardData = {
     revenueLabel: string;
     uncategorized: number;
     unreconciled: number;
+    /** Bills entered as To pay, any date. */
+    toPay: number;
+    /** Older expenses with a suggested new category to confirm. */
+    toMove: number;
     payments: Payment[];
   };
   logistics: null | { tiles: Tile[] };
 };
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function countLines(ws: string, where: (q: any) => any): Promise<number> {
+  const { count, error } = await where(supabase().from("transactions").select("id", { count: "exact", head: true }).eq("workspace_id", ws));
+  if (error) throw new Error(error.message);
+  return count ?? 0;
+}
+
+/** Lines still in an older category, all dates: the MIS line "Older categories (to confirm)". */
+async function olderLines(ws: string): Promise<number> {
+  const { data, error } = await supabase().rpc("run_metric", {
+    p_workspace_id: ws, p_key: "mis_line_totals", p_from: "2000-01-01", p_to: todayIST(), p_channel: null,
+  });
+  if (error) throw new Error(error.message);
+  return Number((data as { line: string; n: number }[]).find((r) => r.line === "opx_to_confirm")?.n ?? 0);
+}
 
 async function upcomingPayments(ws: string): Promise<Payment[]> {
   const { data, error } = await supabase()
@@ -36,14 +56,15 @@ async function upcomingPayments(ws: string): Promise<Payment[]> {
   return data as Payment[];
 }
 
-const PNL_TILES = ["net_revenue", "gross_profit", "ebitda"];
+const PNL_TILES = ["net_revenue", "cm2", "ebitda"];
 
+/** The MIS headline lines for a month (metric "mis"). */
 async function pnlLines(ws: string, month: string) {
-  const r = await rows(ws, "pnl", month);
+  const r = await rows(ws, "mis", month);
   return Object.fromEntries(r.map((x) => [String(x.key), Number(x.value ?? 0)]));
 }
 
-/** The P&L headline figures, same definitions as Analytics. */
+/** The MIS headline figures, same definitions as the MIS page. */
 async function pnlTiles(ws: string, month: string): Promise<Tile[]> {
   const [now, then] = await Promise.all([pnlLines(ws, month), pnlLines(ws, addMonths(month, -1))]);
   return PNL_TILES.map((key) => ({ key, value: now[key] ?? 0, previous: then[key] ?? 0 }));
@@ -51,7 +72,7 @@ async function pnlTiles(ws: string, month: string): Promise<Tile[]> {
 
 async function pnlRevenue(ws: string, month: string) {
   const { data, error } = await supabase().rpc("run_metric", {
-    p_workspace_id: ws, p_key: "pnl_monthly", p_from: addMonths(month, -5), p_to: monthEnd(month), p_channel: null,
+    p_workspace_id: ws, p_key: "mis_monthly", p_from: addMonths(month, -5), p_to: monthEnd(month), p_channel: null,
   });
   if (error) throw new Error(error.message);
   return (data as { month: string; key: string; value: number }[])
@@ -75,8 +96,10 @@ export async function loadDashboard(ws: string, permissions: Set<string>, month:
         metric(ws, "uncategorized_count", month),
         metric(ws, "unreconciled_count", month),
         upcomingPayments(ws),
-      ]).then(([t, revenue, uncategorized, unreconciled, payments]) => ({
-        tiles: t, revenue, revenueLabel: pnl ? "Net revenue" : "Revenue", uncategorized, unreconciled, payments,
+        countLines(ws, (q) => q.eq("payment_status", "to_pay").eq("direction", "out")),
+        olderLines(ws),
+      ]).then(([t, revenue, uncategorized, unreconciled, payments, toPay, toMove]) => ({
+        tiles: t, revenue, revenueLabel: pnl ? "Net revenue" : "Revenue", uncategorized, unreconciled, payments, toPay, toMove,
       }))
     : null;
   const logistics = permissions.has("logistics.read")

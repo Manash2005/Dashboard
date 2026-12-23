@@ -14,6 +14,7 @@ export const TILE_META: Record<string, { label: string; unit: Unit; higherIsBett
   net_revenue: { label: "Net revenue", unit: "money", higherIsBetter: true },
   gross_profit: { label: "Gross profit", unit: "money", higherIsBetter: true },
   cm1: { label: "CM1", unit: "money", higherIsBetter: true },
+  cm2: { label: "CM2 (after marketing)", unit: "money", higherIsBetter: true },
   ebitda: { label: "EBITDA", unit: "money", higherIsBetter: true },
   gross_margin: { label: "Gross margin", unit: "percent", higherIsBetter: true },
   cm1_margin: { label: "CM1 margin", unit: "percent", higherIsBetter: true },

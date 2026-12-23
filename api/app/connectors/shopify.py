@@ -11,7 +11,8 @@ Source config (sources.config):
   shop            "acme.myshopify.com"                       required
   api_version     "2026-10"                                   Shopify releases quarterly
   channel_rules   [{"match": "tag"|"source_name", "value": "b2b", "channel": "b2b"}, ...]
-                  default: tag b2b -> b2b, tag amazon -> amazon, source pos -> offline
+                  default, first match wins: tag "offline sales" or source quick_sale -> offline,
+                  tag b2b -> b2b, tag amazon -> amazon, anything else -> shopify (shown as Online)
   courier_aliases {"delhivery surface": "delhivery", ...}    tracking company -> courier key
   taxes_included  true                                        only used for CSV imports
 Secret: the Admin API access token, or (a store connected in the app with Shopify OAuth)
@@ -55,10 +56,13 @@ VARIANT_BATCH = 100
 REFRESH_MARGIN = timedelta(minutes=5)
 _now: Callable[[], datetime] = lambda: datetime.now(UTC)  # replaced in tests
 
+# Offline is checked first: an event sale tagged b2b is still an offline sale.
+# The database mirrors these in private.default_sales_channel (orders synced before).
 DEFAULT_CHANNEL_RULES = [
+    {"match": "tag", "value": "offline sales", "channel": "offline"},
+    {"match": "source_name", "value": "quick_sale", "channel": "offline"},
     {"match": "tag", "value": "b2b", "channel": "b2b"},
     {"match": "tag", "value": "amazon", "channel": "amazon"},
-    {"match": "source_name", "value": "pos", "channel": "offline"},
 ]
 CHANNELS = {"shopify", "offline", "amazon", "b2b"}
 

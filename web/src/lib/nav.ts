@@ -1,23 +1,26 @@
-import { ChartNoAxesColumn, LayoutDashboard, Plug, ReceiptText, type LucideIcon } from "lucide-react";
+import { BookOpenCheck, ChartNoAxesColumn, LayoutDashboard, Plug, ReceiptText, type LucideIcon } from "lucide-react";
 
 export type NavItem = {
   href: string;
   label: string;
+  /** A shorter label for the phone tab bar, where six tabs share the width. */
+  short?: string;
   icon: LucideIcon;
   /** Shown when the user holds any one of these. Empty: everyone. */
   anyOf: string[];
 };
 
-/** Sidebar order. Analytics is the landing page. Only V1 screens (see docs/PRD.md section 6). */
+/** Sidebar order. Dashboard is the landing page. Only V1 screens (see docs/PRD.md section 6). */
 export const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
   {
     id: "menu",
     label: "Menu",
     items: [
-      { href: "/analytics", label: "Analytics", icon: ChartNoAxesColumn, anyOf: ["dashboards.read"] },
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, anyOf: ["dashboards.read"] },
-      { href: "/transactions", label: "Transactions", icon: ReceiptText, anyOf: ["finance.read"] },
-      { href: "/connections", label: "Connections", icon: Plug, anyOf: ["sources.read"] },
+      { href: "/dashboard", label: "Dashboard", short: "Home", icon: LayoutDashboard, anyOf: ["dashboards.read"] },
+      { href: "/mis", label: "MIS", icon: ChartNoAxesColumn, anyOf: ["dashboards.read"] },
+      { href: "/accounting", label: "Accounting", short: "Accounts", icon: BookOpenCheck, anyOf: ["finance.read"] },
+      { href: "/transactions", label: "Transactions", short: "Ledger", icon: ReceiptText, anyOf: ["finance.read"] },
+      { href: "/connections", label: "Connections", short: "Sources", icon: Plug, anyOf: ["sources.read"] },
     ],
   },
 ];

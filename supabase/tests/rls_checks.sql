@@ -47,6 +47,28 @@ select pg_temp.ok((select count(*) from public.activity_events
                    where user_id is distinct from 'a0000000-0000-4000-8000-000000000101') = 0,
                   'founder sees only their own sign-in events');
 select pg_temp.ok((select count(*) from public.profiles) = 4, 'founder sees own + co-member profiles only');
+-- MIS and Accounting (20261222000100)
+select pg_temp.ok((select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue')
+                  = pg_temp.line('net_revenue'), 'MIS net revenue equals the P&L net revenue');
+select pg_temp.ok((select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'sell_shipping')
+                  = pg_temp.line('outward_shipping'), 'MIS shipping does not count courier invoices twice');
+select pg_temp.ok((select count(*) from public.categories where system_key in ('g_selling','g_marketing','g_opex','g_stock','g_assets','g_money')) = 6,
+                  'the MIS groups exist in the workspace');
+select pg_temp.ok((select count(*) from public.stock_purchases where workspace_id = 'b0000000-0000-4000-8000-000000000002') = 0,
+                  'founder cannot read another tenant''s stock purchases');
+select pg_temp.ok((public.record_stock_purchase('b0000000-0000-4000-8000-000000000001', '2026-11-30', 'Supplier', 'INV-1',
+                   11800, 1800, true, null, null, 'to_pay', null, 'rls-check-stock') ->> 'stock_minor')::bigint = 10000,
+                  'a stock invoice with GST claimed saves the total less the GST as stock');
+select pg_temp.ok((select count(*) from public.transactions where dedupe_key like 'rls-check-stock%' and payment_status = 'to_pay') = 2,
+                  'the GST paid line is saved beside the stock line');
+update public.transactions set payment_status = 'paid', paid_on = '2026-11-30' where dedupe_key = 'rls-check-stock';
+select pg_temp.ok((select payment_status from public.transactions where dedupe_key = 'rls-check-stock-gst') = 'paid',
+                  'marking a stock invoice paid marks its GST line paid too');
+do $$ begin
+  perform public.record_stock_purchase('b0000000-0000-4000-8000-000000000001', '2026-11-30', null, null, 100, 100, false, null, null, 'paid', null, 'rls-check-bad');
+  raise exception 'FAIL: a stock invoice with GST of the whole total was saved';
+exception when invalid_parameter_value then null;
+end $$;
 
 -- ---------------------------------------------------------------- employee: ops
 select pg_temp.login('a0000000-0000-4000-8000-000000000102');
@@ -58,6 +80,17 @@ select pg_temp.ok((select count(*) from public.shipments) > 0, 'ops reads shipme
 select pg_temp.ok(not exists (select 1 from public.my_permissions('b0000000-0000-4000-8000-000000000001') p
                               where p in ('finance.read','marketing.read','members.manage')),
                   'ops has no finance, marketing or member permissions');
+select pg_temp.ok((select count(*) from public.stock_purchases) = 0, 'ops cannot read stock purchases');
+do $$ begin
+  perform public.record_stock_purchase('b0000000-0000-4000-8000-000000000001', '2026-11-30', null, null, 100, 0, false, null, null, 'paid', null, 'rls-check-ops');
+  raise exception 'FAIL: ops recorded a stock purchase without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can run the MIS without finance access';
+exception when insufficient_privilege then null;
+end $$;
 do $$
 begin
   insert into public.transactions (workspace_id, occurred_on, amount_minor, direction, dedupe_key)

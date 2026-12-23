@@ -1,6 +1,7 @@
 "use client";
 
 import { motion } from "motion/react";
+import { channelLabel } from "@/lib/accounts";
 import { Funnel, Pencil, Trash2 } from "lucide-react";
 import { dayLabel, moneyExact } from "@/lib/format";
 import { methodLabel } from "@/lib/ledger";
@@ -22,9 +23,16 @@ export type TransactionRow = {
   vendors: { name: string } | null;
   payment_method_id: string | null;
   payment_methods: { name: string; masked_ref: string | null } | null;
+  channel: string;
+  event_name: string | null;
+  payment_status: "paid" | "to_pay";
+  paid_on: string | null;
+  suggested_category_id: string | null;
+  /** True on the money-out line of a stock purchase (attributes.stock_purchase). */
+  stock_purchase: boolean | null;
 };
 export const TRANSACTION_COLUMNS =
-  "id, occurred_on, amount_minor, direction, description, notes, external_ref, created_via, category_id, category_status, reconciliation_status, categories(name), vendors(name), payment_method_id, payment_methods(name, masked_ref)";
+  "id, occurred_on, amount_minor, direction, description, notes, external_ref, created_via, category_id, category_status, reconciliation_status, categories(name), vendors(name), payment_method_id, payment_methods(name, masked_ref), channel, event_name, payment_status, paid_on, suggested_category_id, stock_purchase:attributes->stock_purchase";
 
 const RECON = {
   matched: ["Matched", "bg-gain-tint text-gain"],
@@ -135,6 +143,9 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>{r.description ?? "No description"}</span>
                     {r.created_via === "manual" && <span className="pill bg-primary-tint text-primary-text">Added in app</span>}
+                    {r.payment_status === "to_pay" && <span className="pill bg-attention-tint text-attention">To pay</span>}
+                    {r.channel && r.channel !== "common" && <span className="pill bg-sunken text-fg2">{channelLabel(r.channel)}</span>}
+                    {r.event_name && <span className="pill bg-sunken text-fg2">{r.event_name}</span>}
                   </div>
                   {r.external_ref && <div className="font-mono text-xs text-fg3">{r.external_ref}</div>}
                   {r.notes && <div className="mt-0.5 max-w-[26rem] truncate text-xs text-fg3" title={r.notes}>{r.notes}</div>}
@@ -150,6 +161,7 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
                   {r.category_status === "uncategorized" && <span className="pill bg-attention-tint text-attention">Needs category</span>}
                   {r.category_status === "suggested" && <span className="pill bg-info-tint text-info">Suggestion to review</span>}
                   {categorised && r.categories?.name}
+                  {r.suggested_category_id && <span className="mt-1 block"><span className="pill bg-info-tint text-info">New category to confirm</span></span>}
                 </td>
                 <td className="hidden px-4 py-3 text-fg2 md:table-cell">{r.vendors?.name ?? "—"}</td>
                 <td className="hidden px-4 py-3 md:table-cell"><span className={`pill ${tone}`}>{label}</span></td>

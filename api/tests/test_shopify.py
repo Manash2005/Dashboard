@@ -128,7 +128,12 @@ def test_customer_key_is_per_workspace(make_ctx):
 
 def test_channel_rules():
     assert sales_channel(["Amazon"], "web", {}) == "amazon"
-    assert sales_channel([], "pos", {}) == "offline"
+    assert sales_channel([], "pos", {}) == "shopify", "only quick_sale and the offline sales tag mark offline"
+    assert sales_channel(["Offline Sales"], "web", {}) == "offline"
+    assert sales_channel([], "quick_sale", {}) == "offline"
+    assert sales_channel(["b2b", "offline sales"], "web", {}) == "offline", "offline is checked first"
+    assert sales_channel(["B2B"], "shopify_draft_order", {}) == "b2b"
+    assert sales_channel([], "shopify_draft_order", {}) == "shopify", "untagged draft orders are online"
     rules = {"channel_rules": [{"match": "source_name", "value": "shopify_draft_order", "channel": "b2b"}]}
     assert sales_channel([], "shopify_draft_order", rules) == "b2b"
     assert sales_channel(["b2b"], "web", rules) == "shopify", "custom rules replace the defaults"

@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Note, Page, PageHead, Segmented } from "@/components/kit";
 import {
-  AccountsDialog, CategoryOptions, DeleteDialog, EditDialog, ExpenseDialog, type AddAccounts, type Saved,
+  AccountsDialog, DeleteDialog, EditDialog, ExpenseDialog, StructureOptions, type AddAccounts, type Saved,
 } from "@/components/LedgerDialogs";
 import { MonthSelect } from "@/components/MonthSelect";
 import {
@@ -14,7 +14,8 @@ import {
 } from "@/components/TransactionsTable";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
 import { MONTHS_SHOWN, currentMonth, monthEnd, monthLabel, recentMonths } from "@/lib/format";
-import { categoryGroups, loadAllMethods, loadCategories, loadLedgerRefs, methodLabel, type PaymentMethod } from "@/lib/ledger";
+import { olderCategoryIds } from "@/lib/accounts";
+import { loadAllMethods, loadCategories, loadLedgerRefs, methodLabel, type PaymentMethod } from "@/lib/ledger";
 import { supabase } from "@/lib/supabase";
 import { useLoad } from "@/lib/useLoad";
 
@@ -22,6 +23,7 @@ const VIEWS = [
   { id: "all", label: "All" },
   { id: "review", label: "Needs category" },
   { id: "unmatched", label: "Unmatched" },
+  { id: "move", label: "To move" },
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 const PAGE = 25;
@@ -54,7 +56,8 @@ function Transactions() {
   const [accountsFor, setAccountsFor] = useState<{ done: (added: PaymentMethod[]) => void } | null>(null);
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
-  const [adding, setAdding] = useState(false);
+  // Accounting links here with ?add=stock to record a stock purchase.
+  const [adding, setAdding] = useState<false | "any" | "stock">(() => (params.get("add") === "stock" ? "stock" : false));
   const [editing, setEditing] = useState<TransactionRow | null>(null);
   const [deleting, setDeleting] = useState<TransactionRow | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -96,14 +99,18 @@ function Transactions() {
     if (bankList && bank !== "all" && bank !== NO_BANK && !bankList.some((m) => m.id === bank)) setBank("all");
   }, [bankList, bank]);
 
-  const result = useLoad(JSON.stringify([workspaceId, view, month, search, bank, cat, recon, page, version]), async () => {
+  // "To move" lists every line still in an older category, whatever its month.
+  const older = catList ? olderCategoryIds(catList) : null;
+  const result = useLoad(JSON.stringify([workspaceId, view, month, search, bank, cat, recon, page, version, view === "move" ? older : null]), async () => {
     if (!allowed) throw new Error("no access");
+    if (view === "move" && !older) return { rows: [] as TransactionRow[], total: 0 };
     let query = supabase()
       .from("transactions")
       .select(TRANSACTION_COLUMNS, { count: "exact" })
-      .eq("workspace_id", workspaceId)
-      .gte("occurred_on", month)
-      .lte("occurred_on", monthEnd(month))
+      .eq("workspace_id", workspaceId);
+    if (view === "move") query = query.in("category_id", older!.length ? older! : ["00000000-0000-0000-0000-000000000000"]);
+    else query = query.gte("occurred_on", month).lte("occurred_on", monthEnd(month));
+    query = query
       .order("occurred_on", { ascending: false })
       .order("created_at", { ascending: false })
       .order("id")
@@ -201,7 +208,7 @@ function Transactions() {
     <ColumnFilter label="Category" value={cat} onChange={(v) => changeFilter(() => setCat(v))} showLabel={showLabel}>
       <option value="uncategorized">Needs category</option>
       <option value="suggested">Suggestion to review</option>
-      {catList && <CategoryOptions groups={categoryGroups(catList)} />}
+      {catList && <StructureOptions categories={catList} />}
     </ColumnFilter>
   );
   const reconFilter = (showLabel = false) => (
@@ -215,7 +222,7 @@ function Transactions() {
       <PageHead title="Transactions" sub="Every bank and payout line for the month, and costs added by hand.">
         <MonthSelect value={month} onChange={(m) => changeFilter(() => setMonth(m))} />
         {canWrite && (
-          <button className="btn-primary" onClick={() => setAdding(true)} disabled={!ready}
+          <button className="btn-primary" onClick={() => setAdding("any")} disabled={!ready}
             title={refs?.error ? `Could not load categories: ${refs.error}` : undefined}>
             <Plus className="h-4 w-4" aria-hidden="true" /> Add expense
           </button>
@@ -230,6 +237,12 @@ function Transactions() {
         {/* The column headings are hidden on phones, so their filters sit here instead. */}
         <span className="flex flex-wrap gap-2 md:hidden">{bankFilter(true)}{catFilter(true)}{reconFilter(true)}</span>
       </div>
+      {view === "move" && (
+        <p className="mb-3 rounded-xl bg-info-tint px-4 py-2.5 text-sm text-info">
+          Every line still in an older category, from all months. They count in the MIS as older categories to confirm.
+          Edit each one to choose its new home; a suggested one is shown where there is one.
+        </p>
+      )}
       <div role="status" aria-live="polite" className="empty:hidden">
         <AnimatePresence>
           {flash && (
@@ -268,7 +281,7 @@ function Transactions() {
 
       {ready && (
         <>
-          <ExpenseDialog open={adding} onClose={() => setAdding(false)} workspaceId={workspaceId} userId={userId} refs={ready}
+          <ExpenseDialog open={!!adding} initialGroup={adding === "stock" ? "g_stock" : undefined} onClose={() => setAdding(false)} workspaceId={workspaceId} userId={userId} refs={ready}
             methods={methods} onAddAccounts={addAccounts}
             onSaved={(saved) => {
               setAdding(false);

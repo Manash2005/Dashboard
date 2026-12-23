@@ -23,14 +23,16 @@ function RevenueBars({ data, month, label, style }: {
   return (
     <ChartCard title={`${label}, last 6 months`} style={style}
       table={{ columns: ["Month", label], rows: data.map((d) => [monthLabel(d.month), money(d.value)]) }}
-      actions={<CornerLink href="/analytics" label="Open analytics" />}>
+      actions={<CornerLink href="/mis" label="Open the MIS" />}>
       <MonthBars key={month} data={data} selected={month} short={moneyShort} full={money} minHeight={150} />
     </ChartCard>
   );
 }
 
-function CloseMonth({ month, uncategorized, unreconciled, style }: { month: string; uncategorized: number; unreconciled: number; style?: React.CSSProperties }) {
-  const clear = uncategorized === 0 && unreconciled === 0;
+function CloseMonth({ month, uncategorized, unreconciled, toPay = 0, toMove = 0, style }: {
+  month: string; uncategorized: number; unreconciled: number; toPay?: number; toMove?: number; style?: React.CSSProperties;
+}) {
+  const clear = uncategorized === 0 && unreconciled === 0 && toMove === 0;
   return (
     <Card className="flex flex-col" label="Before you close the month" style={style}>
       <CardTitle>Before you close {monthLabel(month, "short")}</CardTitle>
@@ -40,10 +42,12 @@ function CloseMonth({ month, uncategorized, unreconciled, style }: { month: stri
         <ul className="mt-5 grid gap-1.5 text-[21px] font-semibold leading-[1.15] tracking-[-0.025em] text-primary-text xl:text-[22px]">
           {uncategorized > 0 && <li>{uncategorized} need a category</li>}
           {unreconciled > 0 && <li>{unreconciled} not reconciled</li>}
+          {toMove > 0 && <li><Link href="/transactions?view=move" className="underline-offset-4 hover:underline">{toMove} to move to a new category</Link></li>}
         </ul>
       )}
+      {toPay > 0 && <Link href="/accounting" className="mt-2 text-[14px] font-medium text-attention underline-offset-4 hover:underline">{toPay} bill{toPay === 1 ? "" : "s"} still to pay</Link>}
       <p className="mb-5 mt-2 text-[14px] text-fg2">Clear these so the month's figures are final.</p>
-      <Link href={`/transactions?view=${uncategorized > 0 || clear ? "review" : "unmatched"}&month=${month}`} className="btn-primary mt-auto w-full">
+      <Link href={`/transactions?view=${uncategorized > 0 || clear ? "review" : unreconciled > 0 ? "unmatched" : "move"}&month=${month}`} className="btn-primary mt-auto w-full">
         <ReceiptText className="h-5 w-5" aria-hidden="true" />
         Review transactions
       </Link>
@@ -89,7 +93,7 @@ function CodCard({ tile, style }: { tile: Tile; style?: React.CSSProperties }) {
       className="swirl flex min-h-[200px] flex-col rounded-[20px] p-5 shadow-card">
       <div className="flex items-start justify-between gap-3">
         <h2 className="section-title">COD awaiting remittance</h2>
-        <CornerLink href="/analytics" label="Open logistics figures" onDark />
+        <CornerLink href="/mis" label="Open logistics figures" onDark />
       </div>
       <p className="figure mt-auto pt-3 text-[40px] xl:text-[42px]" title={money(tile.value)}>{moneyShort(tile.value)}</p>
       <p className="mt-2 text-[13px] text-[#b9d4c3]">Cash on delivery collected by couriers and not yet paid out to you.</p>
@@ -107,7 +111,7 @@ function RtoGauge({ tile, style, since }: { tile: Tile; style?: React.CSSPropert
     <Card className="flex flex-col" label="Return-to-origin rate" style={style}>
       <div className="flex items-center justify-between gap-3">
         <CardTitle>Return-to-origin rate</CardTitle>
-        <CornerLink href="/analytics" label="Open logistics figures" />
+        <CornerLink href="/mis" label="Open logistics figures" />
       </div>
       <div className="relative mx-auto mt-3 grid w-full max-w-[290px] flex-1 place-items-end">
         <svg viewBox="0 0 260 142" className="h-auto w-full overflow-visible" aria-hidden="true">
@@ -150,10 +154,10 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
     return (
       <div className="dash-grid">
         {finance.tiles.map((t, i) => (
-          <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" area={`s${i + 1}`} />
+          <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/mis" area={`s${i + 1}`} />
         ))}
         <RevenueBars data={finance.revenue} label={finance.revenueLabel} month={month} style={area("an")} />
-        <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} style={area("re")} />
+        <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} toPay={finance.toPay} toMove={finance.toMove} style={area("re")} />
         <Payments payments={finance.payments} style={area("pr")} />
         <CodCard tile={cod} style={area("tr")} />
         <RtoGauge tile={rto} style={area("pg")} since={since} />
@@ -167,10 +171,10 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
       {finance && (
         <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 md:col-span-2 xl:col-span-3 xl:grid-cols-4">
-            {finance.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" />)}
+            {finance.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/mis" />)}
           </div>
           <RevenueBars data={finance.revenue} label={finance.revenueLabel} month={month} />
-          <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} />
+          <CloseMonth month={month} uncategorized={finance.uncategorized} unreconciled={finance.unreconciled} toPay={finance.toPay} toMove={finance.toMove} />
           <Payments payments={finance.payments} />
         </>
       )}
@@ -178,7 +182,7 @@ export function DashboardView({ data, month }: { data: DashboardData; month: str
         <>
           {!finance && (
             <div className="grid grid-cols-2 gap-3 sm:gap-4 md:col-span-2 xl:col-span-3 xl:grid-cols-3">
-              {logistics.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/analytics" />)}
+              {logistics.tiles.map((t, i) => <StatTile key={t.key} tile={t} previousMonth={previous} compareLabel={since} hero={i === 0} href="/mis" />)}
             </div>
           )}
           {rto && <RtoGauge tile={rto} since={since} />}

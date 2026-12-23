@@ -16,6 +16,7 @@ schema only through a new migration, and update this file in the same change.
 | `0800_reference_data` | permissions, built-in employee types, built-in metrics, new-workspace defaults |
 | `0900_rls_policies` | row-level security for every table, storage bucket policies |
 | `1000_metric_rpc` | `run_metric` / `run_metric_monthly` and the `expenses_by_category` metric |
+| `20261222000100_mis_accounting` | MIS account structure, expense channel / event / To pay fields, stock left and stock purchases, `private.mis` and its metrics (section 7.2) |
 
 ## 1. Conventions
 
@@ -396,6 +397,71 @@ Also returned: `orders`, `aov`, `cm1_per_order`, `gross_margin`, `cm1_margin`,
 When a workbook is imported, its own heads are created as categories (with
 `mis_label`) and mapped to the nearest seed category through `category_map`.
 
+### 7.2 The MIS account structure (migration 20261222000100)
+
+Costs are filed group → option → the founder's own sub-categories. Groups and
+options are fixed categories with system keys; founders add sub-categories
+only, and totals add up by option, never by sub-category.
+
+| Group (`system_key`) | Options | MIS line |
+|---|---|---|
+| Fulfilment & Selling Expenses (`g_selling`) | Shipping, Payment & platform fees, Packaging | above CM1 |
+| Marketing & Customer Acquisition (`g_marketing`) | Ads & content, Partner commission, Offline events | above CM2 |
+| Operating Expenses (`g_opex`) | Team, Software & tools, Compliance & professional, Office & admin | above EBITDA |
+| Stock purchase (`g_stock`) | Stock purchase | not in the MIS (COGS comes from Shopify cost per item) |
+| Assets (`g_assets`) | Assets | not in the MIS |
+| Money movement (`g_money`) | GST paid, Owner drawings, Loan repayment, Income tax, Capital put in (money in) | not in the MIS |
+
+`private.mis_line(key)` maps each option, and each older standard category, to
+its line: e.g. `outbound_shipping` and `rto_charges` → Shipping, `salaries` →
+Team, `product_purchase` → Stock purchase. Older categories with no clear home
+(travel, food, misc, other variable and their subs) count under
+`opx_to_confirm` ("Older categories (to confirm)") until the founder moves them.
+The migration proposed a home for each such hand-added line in
+`transactions.suggested_category_id` (no foreign key, on purpose: a second key
+to categories makes the API's `categories(...)` embed ambiguous). Nothing moves
+until the founder confirms in the Edit form.
+
+`private.mis(workspace, from, to, channel)`:
+
+- Net Revenue = Gross Sales − Discounts − Cancellations − Returns & RTO − GST collected (same as `pnl`)
+- COGS from Shopify cost per item; `cogs_missing` counts kept orders without it
+- Shipping = shipment freight + RTO charges + ledger Shipping lines, except
+  courier-connector invoice lines (the same charges as the shipments)
+- CM1 = Gross Profit − Fulfilment & Selling; CM2 = CM1 − Marketing; EBITDA = CM2 − Operating Expenses
+- With a channel: orders of that channel and ledger lines tagged with it;
+  Operating Expenses are not split, so the view stops at CM2
+- Key numbers: orders, AOV, RTO, cancellation, discount %, repeat rate,
+  online CAC, offline cost per order, ROAS, break-even revenue; null when the
+  denominator is zero (shown as "Not available")
+
+New `transactions` columns: `channel` (shopify = Online, offline, b2b, amazon,
+common), `event_name`, `payment_status` (paid / to_pay) with `paid_on`, and
+`suggested_category_id`. A To pay bill counts in the MIS on its date and in cash
+on the day it is paid.
+
+Stock purchases are supplier invoices. `stock_purchases` holds the supplier,
+invoice no, date, `invoice_total_minor` (GST included), `gst_minor` and
+`gst_claimed`. `record_stock_purchase(ws, date, supplier, invoice_no, total, gst,
+claimed, vendor, method, status, notes, dedupe)` (needs finance.write) saves a
+Stock purchase line of total − GST when the credit is claimed (the whole total
+otherwise), plus a GST paid line for the GST when claimed. Marking either line
+paid (status, paid date, account) updates the other (`transactions_stock_purchase_paid`);
+deleting either deletes the purchase and the other line. A stock purchase never
+counts in the MIS: cost of goods is Shopify's cost per item on each order.
+
+`orders.cogs_minor` is kept as first read: a trigger (`orders_keep_cogs`) stops
+later syncs rewriting it after a Shopify cost change. An admin fix sets
+`app.recompute_cogs = 'on'` in its transaction.
+
+Sales channels (Shopify connector default rules, first match wins): tag
+"offline sales" or source `quick_sale` → offline; tag b2b → b2b; tag
+amazon → amazon; anything else → shopify (Online). They apply to orders
+synced after the migration; orders already synced keep their channel.
+`private.default_sales_channel` mirrors the rules in SQL. The migration writes
+nothing to existing ledger lines or orders: they take the new columns'
+defaults (paid, common), and `suggested_category_id` stays empty for them.
+
 ## 8. Metrics dictionary (to confirm with the founder)
 
 Built-in definitions are inserted by migration 0800, along with the permission
@@ -419,13 +485,21 @@ each one requires.
 | `uncategorized_count` | finance.read | Transactions with `category_status` uncategorized or suggested |
 | `overspend_vs_prev` | finance.read | Category spend minus same category previous period |
 | `expenses_by_category` | finance.read | `out` spend per category (incl. salaries and rent), excluding taxes and transfers |
-| `pnl` | finance + sales + logistics | The P&L above, one row per line (section 7.1) |
+| `pnl` | finance + sales + logistics | The P&L above, one row per line (section 7.1). Kept for older app versions; the MIS page reads `mis` |
 | `pnl_monthly` (v2) | finance + sales + logistics | The P&L per calendar month; the first and last month are clipped to the range |
 | `net_revenue_by_channel` | sales.read | Net revenue (gross − discount − GST of kept orders) per month and sales channel |
 | `marketing_by_platform` | marketing.read | Spend, attributed revenue, ROAS, new customers and CAC for Meta, Google, other |
 | `courier_performance` | logistics.read | Per courier: shipments, RTO rate, cost per shipment, COD awaiting remittance |
-| `cash_in_out` | finance.read | Cash in and out, excluding transfers |
-| `cash_monthly` | finance.read | `cash_in_out` per month, clipped to the range |
+| `cash_in_out` (v2) | finance.read | Cash in and out, excluding transfers and unpaid (To pay) bills, by the date paid |
+| `cash_monthly` (v2) | finance.read | `cash_in_out` per month, clipped to the range |
+| `net_cash_flow` (v2) | finance.read | As v1, but unpaid bills are left out and paid ones count on `paid_on` |
+| `mis` | finance + sales + logistics | The MIS (section 7.2): one row per line with `n`, the records behind it |
+| `mis_monthly` | finance + sales + logistics | `mis` per calendar month, clipped to the range |
+| `mis_breakdown` | finance.read | Ledger costs per MIS line and category (sub-categories by name) |
+| `mis_line_totals` | finance.read | `mis_breakdown` totalled per MIS line |
+| `mis_events` | finance.read | Offline events spend per `event_name` |
+| `money_out` | finance.read | Stock purchases, assets and money movements paid in the period |
+| `stock_monthly` | finance.read | Paid Stock purchase lines per month (cash basis, like `money_out`), for the Accounting chart |
 
 ## 9. Environments and test data
 

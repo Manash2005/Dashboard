@@ -42,7 +42,7 @@
           "updatedAt": "2026-11-21T09:05:00Z",
           "cancelledAt": null,
           "test": false,
-          "sourceName": "pos",
+          "sourceName": "quick_sale",
           "tags": [],
           "taxesIncluded": false,
           "displayFinancialStatus": "PENDING",

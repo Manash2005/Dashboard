@@ -116,6 +116,8 @@ const dashboard: DashboardData = {
     revenue: months.map(([month, n]) => ({ month, value: paise(n) })),
     revenueLabel: "Net revenue",
     uncategorized: 13,
+    toPay: 2,
+    toMove: 0,
     unreconciled: 41,
     payments: [
       { id: "p1", name: "Shopify subscription", amount_minor: 249900, cadence: "monthly", next_due_on: "2026-12-03" },
@@ -129,7 +131,7 @@ const dashboard: DashboardData = {
 
 const txn = (id: string, d: string, amt: number, dir: "in" | "out", desc: string, cs: TransactionRow["category_status"], rs: TransactionRow["reconciliation_status"], cat?: string, vendor?: string): TransactionRow => ({
   id, occurred_on: d, amount_minor: paise(amt), direction: dir, description: desc, external_ref: `REF-${id}`,
-  notes: null, created_via: "import", category_id: null, category_status: cs, reconciliation_status: rs, categories: cat ? { name: cat } : null, vendors: vendor ? { name: vendor } : null,
+  notes: null, created_via: "import", category_id: null, category_status: cs, reconciliation_status: rs, channel: "common", event_name: null, payment_status: "paid", paid_on: d, suggested_category_id: null, stock_purchase: null, categories: cat ? { name: cat } : null, vendors: vendor ? { name: vendor } : null,
   payment_method_id: null, payment_methods: null,
 });
 const ledger: TransactionRow[] = [
