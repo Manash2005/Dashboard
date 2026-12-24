@@ -97,11 +97,11 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
   const actions = !!(onEdit && onDelete);
   return (
     <motion.div variants={cardV}
-      className={`thin-scroll overflow-x-auto rounded-[20px] bg-surface shadow-card transition-opacity duration-300 ${dim ? "opacity-60" : ""}`}>
+      className={`thin-scroll relative overflow-x-auto rounded-[20px] bg-surface shadow-card transition-opacity duration-300 ${dim ? "opacity-60" : ""}`}>
       <table className="w-full text-sm md:min-w-[800px]">
         <thead>
           <tr className="text-left text-fg3">
-            <th className="px-4 py-3.5 font-medium">Date</th>
+            <th className="hidden px-4 py-3.5 font-medium md:table-cell">Date</th>
             {/* The account the money went out of or came into. On phones it folds into the description cell. */}
             <th className="hidden px-4 py-3.5 font-medium md:table-cell">
               {filters?.bank ? <span className="-my-1 inline-flex items-center gap-1">Bank{filters.bank}</span> : "Bank"}
@@ -135,11 +135,12 @@ export function TransactionsTable({ rows, onEdit, onDelete, dim, filters, empty 
             const bank = r.payment_methods ? methodLabel(r.payment_methods) : null;
             return (
               <tr key={r.id} className="group border-t border-line">
-                <td className="px-4 py-3 whitespace-nowrap tabular-nums">{dayLabel(r.occurred_on)}</td>
+                <td className="hidden px-4 py-3 whitespace-nowrap tabular-nums md:table-cell">{dayLabel(r.occurred_on)}</td>
                 <td className="hidden px-4 py-3 text-fg2 md:table-cell">
                   <span className="block max-w-[12rem] truncate whitespace-nowrap" title={bank ?? undefined}>{bank ?? "—"}</span>
                 </td>
                 <td className="px-4 py-3">
+                  <div className="mb-0.5 text-xs text-fg3 tabular-nums md:hidden">{dayLabel(r.occurred_on)}</div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span>{r.description ?? "No description"}</span>
                     {r.created_via === "manual" && <span className="pill bg-primary-tint text-primary-text">Added in app</span>}

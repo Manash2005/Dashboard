@@ -29,6 +29,15 @@ Money (all exact, paise):
   tax_minor      = total tax (GST collected)
   cogs_minor     = sum(variant unit cost x quantity), costs as read at sync time; null (unknown)
                    unless every line's cost is known, so a partial sum never understates it
+
+Products on each order (Batch.order_lines, saved as public.order_lines), from a second
+query per few orders, merged into the order's raw payload. Per line, as ordered:
+  gross_minor    = unit price x quantity (+ the line's tax when prices exclude tax)
+  discount_minor = sum of discountAllocations (line, code and order-level discounts)
+  tax_minor      = sum of the line's taxLines
+  net_minor      = gross - discount - tax
+  unit_cost_minor= the variant's cost per item (null when Shopify has none)
+An order with more lines than one query reads gets no lines (never a partial set).
 """
 
 from __future__ import annotations
@@ -53,6 +62,13 @@ DEFAULT_API_VERSION = "2026-10"
 PAGE_SIZE = 10
 LINE_ITEMS = 25
 VARIANT_BATCH = 100
+# line details: Shopify asked 27 points for 3 orders (25 lines each requested) on a live
+# store, about 9 an order, so 20 orders ask ~180 of the 1,000 allowed. A query refused as
+# too costly is retried one order at a time.
+LINES_BATCH = 20
+LINES_COST_PER_ORDER = 9
+# errors that only cost the line details, never the orders
+LINES_OPTIONAL = frozenset({"query_cost", "graphql", "bad_response", "access_denied"})
 REFRESH_MARGIN = timedelta(minutes=5)
 _now: Callable[[], datetime] = lambda: datetime.now(UTC)  # replaced in tests
 
@@ -100,7 +116,54 @@ query Orders($first: Int!, $after: String, $query: String) {
 VARIANT_COSTS_QUERY = """
 query VariantCosts($ids: [ID!]!) {
   nodes(ids: $ids) {
-    ... on ProductVariant { id inventoryItem { unitCost { amount currencyCode } } }
+    ... on ProductVariant { id product { id title } inventoryItem { unitCost { amount currencyCode } } }
+  }
+}
+"""
+
+ORDER_LINES_QUERY = """
+query OrderLines($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Order {
+      id
+      lineItems(first: %d) {
+        pageInfo { hasNextPage }
+        nodes {
+          id title variantTitle sku quantity
+          variant { id }
+          originalUnitPriceSet { shopMoney { amount currencyCode } }
+          discountAllocations { allocatedAmountSet { shopMoney { amount currencyCode } } }
+          taxLines { priceSet { shopMoney { amount currencyCode } } }
+        }
+      }
+    }
+  }
+}
+""" % LINE_ITEMS
+# Order details read with the same permission (read_orders), merged into each order's payload as
+# "orderExtras". Of the checkout's custom attributes only the ad fields are kept (AD_ATTRIBUTES):
+# Razorpay Magic Checkout also writes the buyer's IP, device and consent there, which are never stored.
+EXTRAS_QUERY = """
+query OrderExtras($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Order {
+      id
+      discountCodes
+      customAttributes { key value }
+      taxLines { title rate priceSet { shopMoney { amount currencyCode } } }
+      refunds { id createdAt totalRefundedSet { shopMoney { amount currencyCode } } refundLineItems(first: 25) { nodes { quantity } } }
+    }
+  }
+}
+"""
+AD_ATTRIBUTES = frozenset({"utm_source", "utm_medium", "utm_campaign", "rzp_3p_utm"})
+# The shipping region of each order: country, state (province code) and pincode only, never the
+# buyer's name, street, phone or email. Its own optional query, as Shopify may refuse address
+# fields (protected customer data); refused, the orders and their other details still sync.
+REGION_QUERY = """
+query OrderRegion($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Order { id shippingAddress { countryCodeV2 provinceCode zip } }
   }
 }
 """
@@ -144,6 +207,9 @@ class ShopifyConnector:
             if not orders["pageInfo"]["hasNextPage"]:
                 break
             after = orders["pageInfo"]["endCursor"]
+        self._merge_lines(ctx, url, shop, out, variants)
+        self._merge_extras(ctx, url, shop, out)
+        self._merge_regions(ctx, url, shop, out)
         # unit costs, kept as their own raw records (the cost as read on this day)
         ids = list(variants)
         for i in range(0, len(ids), VARIANT_BATCH):
@@ -153,6 +219,94 @@ class ShopifyConnector:
                 if node and node.get("id"):
                     out.append(RawRecord(external_id=node["id"], payload=node))
         return out
+
+    def _merge_lines(self, ctx: SyncContext, url: str, shop: str, out: list[RawRecord], variants: dict[str, None]) -> None:
+        """Line details (price, discounts, tax per product), merged into each order's payload.
+        Optional: if Shopify refuses this query (too costly, or a field it does not know), the
+        orders still sync without products; the count lands on the run as lines_unavailable.
+        Auth, IP, network and throttling errors still stop the run."""
+        by_id = {r.external_id: r for r in out}
+
+        def apply(node: dict[str, Any]) -> None:
+            if isinstance(node.get("lineItems"), dict):
+                by_id[node["id"]].payload["lineItems"] = node["lineItems"]
+                for li in node["lineItems"].get("nodes") or []:
+                    vid = (li.get("variant") or {}).get("id")
+                    if vid:
+                        variants[vid] = None
+
+        self._merge_optional(ctx, url, shop, by_id, ORDER_LINES_QUERY, apply, "lines_unavailable")
+
+    def _merge_extras(self, ctx: SyncContext, url: str, shop: str, out: list[RawRecord]) -> None:
+        """Discount codes, checkout ad fields, GST lines and refunds, merged into each order's
+        payload as "orderExtras". Optional like the lines: refused, the run notes extras_unavailable."""
+        by_id = {r.external_id: r for r in out}
+
+        def apply(node: dict[str, Any]) -> None:
+            if "discountCodes" not in node:
+                return
+            attrs = [a for a in node.get("customAttributes") or []
+                     if isinstance(a, dict) and str(a.get("key") or "").strip().lower() in AD_ATTRIBUTES]
+            by_id[node["id"]].payload["orderExtras"] = {
+                "discountCodes": node.get("discountCodes") or [],
+                "adAttributes": [{"key": a.get("key"), "value": a.get("value")} for a in attrs],
+                "taxLines": node.get("taxLines") or [],
+                "refunds": node.get("refunds") or [],
+            }
+
+        self._merge_optional(ctx, url, shop, by_id, EXTRAS_QUERY, apply, "extras_unavailable")
+
+    def _merge_regions(self, ctx: SyncContext, url: str, shop: str, out: list[RawRecord]) -> None:
+        """Shipping country, state and pincode, merged into each order's payload as "orderRegion"."""
+        by_id = {r.external_id: r for r in out}
+
+        def apply(node: dict[str, Any]) -> None:
+            if "shippingAddress" not in node:
+                return
+            a = node.get("shippingAddress") or {}
+            by_id[node["id"]].payload["orderRegion"] = {
+                "countryCodeV2": a.get("countryCodeV2"), "provinceCode": a.get("provinceCode"), "zip": a.get("zip")}
+
+        self._merge_optional(ctx, url, shop, by_id, REGION_QUERY, apply, "region_unavailable")
+
+    def _merge_optional(self, ctx: SyncContext, url: str, shop: str, by_id: dict[str, RawRecord], query: str,
+                        apply: Any, note: str) -> None:
+        """Ask Shopify for more fields of the orders in batches (nodes by id) and hand each order
+        node to apply(). Too costly: retried one order at a time; refused (an unknown field, a bad
+        reply): stops asking this run. Either way the orders still sync; skipped ones count in note."""
+        ids = list(by_id)
+        skipped = 0
+        schema_ok = True
+
+        def read(batch: list[str]) -> None:
+            data = self._graphql(ctx, url, {"query": query, "variables": {"ids": batch}}, shop)
+            for node in data.get("nodes") or []:
+                if node and node.get("id") in by_id:
+                    apply(node)
+
+        for i in range(0, len(ids), LINES_BATCH):
+            batch = ids[i : i + LINES_BATCH]
+            if not schema_ok:
+                skipped += len(batch)
+                continue
+            try:
+                read(batch)
+            except ConnectorError as e:
+                if e.code not in LINES_OPTIONAL:
+                    raise
+                if e.code != "query_cost":
+                    schema_ok = False  # the query itself is refused: no point asking again this run
+                    skipped += len(batch)
+                    continue
+                for one in batch:  # too costly for a few orders at once: one at a time
+                    try:
+                        read([one])
+                    except ConnectorError as e1:
+                        if e1.code not in LINES_OPTIONAL:
+                            raise
+                        skipped += 1
+        if skipped:
+            ctx.notes[note] = ctx.notes.get(note, 0) + skipped
 
     def _graphql(self, ctx: SyncContext, url: str, body: dict[str, Any], shop: str) -> dict[str, Any]:
         for _attempt in range(10):
@@ -171,7 +325,9 @@ class ShopifyConnector:
                 continue
             if errors:
                 codes = sorted({str((e.get("extensions") or {}).get("code", "error")) for e in errors if isinstance(e, dict)})
-                code = ("auth" if "ACCESS_DENIED" in codes
+                # ACCESS_DENIED in a GraphQL reply is a field or scope the app may not read (for example
+                # protected customer data), not a revoked token: that is an HTTP 401, handled above
+                code = ("access_denied" if "ACCESS_DENIED" in codes
                         else "query_cost" if "MAX_COST_EXCEEDED" in codes else "graphql")
                 raise ConnectorError(code, f"Shopify GraphQL errors: {', '.join(codes) or 'unknown'}")
             if not isinstance(payload.get("data"), dict):
@@ -240,12 +396,15 @@ class ShopifyConnector:
     def normalize(self, records: list[RawRecord], ctx: SyncContext) -> Batch:
         batch = Batch()
         costs: dict[str, int] = {}
+        products: dict[str, dict[str, Any]] = {}
         for rec in records:
             if rec.external_id.startswith(VARIANT_PREFIX):
                 batch.raw.append(rec)
                 amount = (((rec.payload.get("inventoryItem") or {}).get("unitCost") or {}).get("amount"))
                 if amount is not None:
                     costs[rec.external_id] = to_minor(amount, field="unit cost")
+                if isinstance(rec.payload.get("product"), dict) and rec.payload["product"].get("id"):
+                    products[rec.external_id] = rec.payload["product"]
         for rec in records:
             if rec.external_id.startswith(VARIANT_PREFIX):
                 continue
@@ -261,6 +420,14 @@ class ShopifyConnector:
             batch.raw.append(rec)
             batch.orders.append(self._order_from_api(rec, ctx, costs))
             batch.shipments.extend(self._shipments(node, ctx))
+            lines = _lines(node, costs, products)
+            if lines is not None:
+                batch.order_lines.append({"order_external_id": node["name"], "lines": lines})
+            if isinstance(node.get("orderExtras"), dict):
+                extras = {"order_external_id": node["name"], **_extras(node["orderExtras"])}
+                if isinstance(node.get("orderRegion"), dict):
+                    extras["region"] = _region(node["orderRegion"])
+                batch.order_extras.append(extras)
         return batch
 
     def _order_from_api(self, rec: RawRecord, ctx: SyncContext, costs: dict[str, int]) -> dict[str, Any]:
@@ -402,6 +569,111 @@ def _throttle_wait(payload: dict[str, Any]) -> float:
         return min(max(needed / float(status["restoreRate"]), 0.0) + 1.0, 60.0)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return 2.0
+
+
+def _lines(n: dict[str, Any], costs: dict[str, int], products: dict[str, dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """The order's products, or None when the payload has no line details (an older raw
+    record, the CSV fallback) or more lines than one query reads: never a partial set."""
+    items = n.get("lineItems") or {}
+    nodes = items.get("nodes") or []
+    if (items.get("pageInfo") or {}).get("hasNextPage") or not nodes:
+        return None
+    if any("originalUnitPriceSet" not in li or not li.get("id") for li in nodes):
+        return None
+    taxes_included = n.get("taxesIncluded", True)
+    out: list[dict[str, Any]] = []
+    for li in nodes:
+        qty = int(li.get("quantity") or 0)
+        if qty <= 0:
+            continue
+        price = _money(li, "originalUnitPriceSet")
+        discount = sum(_money(d, "allocatedAmountSet") for d in li.get("discountAllocations") or [])
+        tax = sum(_money(t, "priceSet") for t in li.get("taxLines") or [])
+        gross = price * qty + (0 if taxes_included else tax)
+        discount = min(discount, gross)
+        vid = (li.get("variant") or {}).get("id")
+        product = products.get(vid) if vid else None
+        title = str((product or {}).get("title") or li.get("title") or "Untitled item").strip()[:300] or "Untitled item"
+        key = str(product["id"]) if product else f"custom:{title.lower()}"[:300]
+        out.append({
+            "line_key": str(li["id"]),
+            "product_key": key,
+            "product_title": title,
+            "variant_title": (str(li["variantTitle"]).strip()[:300] or None) if li.get("variantTitle") else None,
+            "sku": (str(li["sku"]).strip()[:200] or None) if li.get("sku") else None,
+            "quantity": qty,
+            "gross_minor": gross,
+            "discount_minor": discount,
+            "tax_minor": tax,
+            "net_minor": gross - discount - tax,
+            "unit_cost_minor": costs.get(vid) if vid else None,
+        })
+    return out
+
+
+TAX_TYPES = ("IGST", "CGST", "SGST", "UTGST", "CESS")
+
+
+def _extras(x: dict[str, Any]) -> dict[str, Any]:
+    """Discount codes, ad source, GST by type and rate, and refunds of one order."""
+    codes: list[str] = []
+    for c in x.get("discountCodes") or []:
+        c = str(c or "").strip()[:200]
+        if c and c not in codes:
+            codes.append(c)
+    source, medium, campaign = _ad_source(x.get("adAttributes") or [])
+    taxes: dict[tuple[str, float], int] = {}
+    for t in x.get("taxLines") or []:
+        title = str(t.get("title") or "").upper()
+        kind = next((k for k in TAX_TYPES if k in title), "OTHER")
+        rate = round(float(t.get("rate") or 0), 5)
+        amount = _money(t, "priceSet")
+        if amount > 0:
+            taxes[(kind, rate)] = taxes.get((kind, rate), 0) + amount
+    refunds = [{
+        "refund_key": str(r["id"]),
+        "refunded_at": r.get("createdAt"),
+        "amount_minor": _money(r, "totalRefundedSet"),
+        "quantity": sum(int(li.get("quantity") or 0) for li in ((r.get("refundLineItems") or {}).get("nodes") or [])),
+    } for r in x.get("refunds") or [] if r and r.get("id")]
+    return {
+        "discount_codes": codes,
+        "ad_source": source, "ad_medium": medium, "ad_campaign": campaign,
+        "taxes": [{"tax_type": k, "rate": r, "amount_minor": a} for (k, r), a in sorted(taxes.items())],
+        "refunds": refunds,
+    }
+
+
+def _region(a: dict[str, Any]) -> dict[str, str | None]:
+    """Country code, state code and pincode (digits and letters only), or None each."""
+    def clean(v: Any, n: int) -> str | None:
+        s = "".join(ch for ch in str(v or "").upper() if ch.isalnum())[:n]
+        return s or None
+    country = clean(a.get("countryCodeV2"), 3)
+    pincode = clean(a.get("zip"), 12)
+    return {"country": country if country and len(country) >= 2 else None,
+            "state": clean(a.get("provinceCode"), 10),
+            "pincode": pincode if pincode and len(pincode) >= 3 else None}
+
+
+def _ad_value(v: Any) -> str | None:
+    s = str(v or "").strip()
+    if s.lower() in ("", "undefined", "null", "none", "(none)", "(not set)"):
+        return None
+    return "direct" if s.lower() == "(direct)" else s
+
+
+def _ad_source(attrs: list[dict[str, Any]]) -> tuple[str | None, str | None, str | None]:
+    """(source, medium, campaign) from the checkout's utm attributes, else Razorpay's
+    rzp_3p_utm ("utm_source:google||utm_medium:organic"). Source and medium lower case."""
+    a = {str(x.get("key") or "").strip().lower(): x.get("value") for x in attrs}
+    source, medium, campaign = _ad_value(a.get("utm_source")), _ad_value(a.get("utm_medium")), _ad_value(a.get("utm_campaign"))
+    if not source and a.get("rzp_3p_utm"):
+        parts = dict(p.split(":", 1) for p in str(a["rzp_3p_utm"]).split("||") if ":" in p)
+        source = _ad_value(parts.get("utm_source"))
+        medium = medium or _ad_value(parts.get("utm_medium"))
+        campaign = campaign or _ad_value(parts.get("utm_campaign"))
+    return ((source or "").lower()[:200] or None, (medium or "").lower()[:200] or None, (campaign or "")[:300] or None)
 
 
 def _money(node: dict[str, Any], key: str) -> int:

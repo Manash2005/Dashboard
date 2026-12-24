@@ -63,10 +63,12 @@ const FAILURE: Record<string, string> = {
   throttled: "The service was too busy.",
   abandoned: "The last sync stopped part-way.",
   query_cost: "The service refused a request as too large.",
+  access_denied: "Shopify did not allow this app to read some data. Check the app's permissions in Shopify.",
+  ip_blocked: "Shopify refused this computer's address. Add it to the app's IP allowlist.",
 };
 
 /** Failures the next scheduled run can fix on its own. */
-const NEEDS_PERSON = new Set(["missing_credentials", "auth", "reauth_required", "config"]);
+const NEEDS_PERSON = new Set(["missing_credentials", "auth", "reauth_required", "config", "access_denied", "ip_blocked"]);
 
 export function syncView(s: SyncSource, run: SyncRun | undefined, now = Date.now()): SyncView {
   const scheduled = Boolean(SYNC_EVERY[s.kind] || s.config?.sync_every_minutes) && Boolean(s.credentials_ref);

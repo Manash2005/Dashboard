@@ -6,7 +6,7 @@
 // zero line. One series color per chart; identity is carried by position and
 // labels, never by a second shade of green.
 import { LayoutGroup, motion } from "motion/react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { monthLabel } from "@/lib/format";
 import { cardV, CardTitle, E_OUT, E_P4 } from "./kit";
 
@@ -55,8 +55,30 @@ export function ChartCard({ title, sub, tag, table, tableView, className = "", s
 }
 
 export function DataTable({ table }: { table: Table }) {
+  // More than three columns do not fit a phone: there each row becomes a small card,
+  // its first cell the title and the rest label and value.
+  const stack = table.columns.length > 3;
   return (
-    <div className="thin-scroll mt-4 overflow-x-auto">
+    <>
+    {stack && (
+      <ul className="mt-4 grid gap-2.5 sm:hidden">
+        {table.rows.map((r, ri) => (
+          <li key={ri} className="rounded-xl bg-sunken px-3.5 py-3 text-sm">
+            <p className="font-medium">{r[0]}</p>
+            <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 tabular-nums">
+              {r.slice(1).map((cell, i) => (
+                <Fragment key={i}>
+                  <dt className="text-fg3">{table.columns[i + 1]}</dt>
+                  <dd className="text-right">{cell}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+    )}
+    {/* relative: screen-reader text inside stays clipped by the scroll box instead of widening the page */}
+    <div className={`thin-scroll relative mt-4 overflow-x-auto ${stack ? "hidden sm:block" : ""}`}>
       <table className="w-full text-sm tabular-nums">
         <thead>
           <tr className="text-left text-fg3">
@@ -72,6 +94,7 @@ export function DataTable({ table }: { table: Table }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
@@ -198,7 +221,7 @@ export function HBars({ rows, format, compareName, higherIsBetter = true, tone =
       {rows.map((r, i) => (
         <li key={r.id} className="grid gap-1.5">
           <div className="flex items-baseline justify-between gap-3 text-sm">
-            <span className="min-w-0 truncate font-medium">{r.label}</span>
+            <span className="min-w-0 font-medium break-words sm:truncate">{r.label}</span>
             <span className="flex flex-none items-baseline gap-2 tabular-nums">
               {r.compare != null && <Delta now={r.value} then={r.compare} higherIsBetter={higherIsBetter} />}
               <span className={`font-semibold ${r.value < 0 ? "text-loss" : ""}`}>{format(r.value)}</span>

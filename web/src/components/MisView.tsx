@@ -9,11 +9,12 @@ import { motion } from "motion/react";
 import { Fragment, useId, useState } from "react";
 import { ACCOUNT_GROUPS } from "@/lib/accounts";
 import { dayLabel, money, moneyExact, moneyShort, monthLabel, percent } from "@/lib/format";
-import { type Line, type MisData, type MisLines, misEmpty } from "@/lib/mis";
+import { type Line, type MisData, type MisLines, type OrderRow, misEmpty } from "@/lib/mis";
 import { CONNECTOR_PENDING, MIS_INFO } from "@/lib/misInfo";
 import { CHANNELS, compareLabel, rangeLabel } from "@/lib/period";
 import { Card, cardV } from "./kit";
 import { StatTile } from "./StatTile";
+import { MisInsights } from "./MisInsights";
 import { ChartCard, Delta, HBars, MonthBars } from "./viz";
 
 const CHANNEL_NAME = Object.fromEntries(CHANNELS.map((c) => [c.id, c.label])) as Record<string, string>;
@@ -111,15 +112,18 @@ function MisStatement({ data, lines }: { data: MisData; lines: MisLines }) {
   const toggle = (k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const missing = lines.cogs_missing?.value ?? 0;
 
+  // relative: keeps the screen-reader text of the arrows inside the scroll box, so a phone page never widens.
+  // On phones the % and comparison columns are left out (the % sits under the amount; the chart shows the change).
+  const wide = "hidden sm:table-cell";
   return (
-      <div className="-mx-2 mt-4 overflow-x-auto">
-        <table className="w-full min-w-[36rem] text-sm">
+      <div className="relative -mx-2 mt-4 overflow-x-auto">
+        <table className="w-full text-sm sm:min-w-[36rem]">
           <thead>
             <tr className="text-left text-xs text-fg3">
               <th className="px-2 py-2 font-medium">Line</th>
               <th className="px-2 py-2 text-right font-medium">Amount</th>
-              <th className="px-2 py-2 text-right font-medium">% of net revenue</th>
-              {data.comp && <th className="px-2 py-2 text-right font-medium">{then ? compareLabel(data.range, data.comp) : "Comparison"}</th>}
+              <th className={`${wide} px-2 py-2 text-right font-medium`}>% of net revenue</th>
+              {data.comp && <th className={`${wide} px-2 py-2 text-right font-medium`}>{then ? compareLabel(data.range, data.comp) : "Comparison"}</th>}
             </tr>
           </thead>
           <tbody>
@@ -137,6 +141,7 @@ function MisStatement({ data, lines }: { data: MisData; lines: MisLines }) {
                   const strong = r.kind === "subtotal" || r.kind === "result";
                   const subs = LEDGER_LINES.has(r.key) ? breakdown.filter((x) => x.line === r.key) : [];
                   const isOpen = open.has(r.key);
+                  const share = net && line && line.value !== null && !(CONNECTOR_PENDING[r.key] && !line.n) ? percent((line.value ?? 0) / net) : null;
                   return (
                     <Fragment key={r.key}>
                       <tr className={`${strong ? "border-t border-[var(--chart-grid)] font-semibold" : ""} ${r.kind === "result" ? "text-base" : ""}`}>
@@ -159,10 +164,13 @@ function MisStatement({ data, lines }: { data: MisData; lines: MisLines }) {
                             <a href="/transactions?view=move" className="block text-xs font-normal text-attention underline">Move these to the new categories</a>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">{amountCell(r, line, data.noSales)}</td>
-                        <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-fg2">{net && line && line.value !== null && !(CONNECTOR_PENDING[r.key] && !line.n) ? percent((line.value ?? 0) / net) : "—"}</td>
+                        <td className="whitespace-nowrap px-2 py-2 text-right align-top tabular-nums sm:align-middle">
+                          {amountCell(r, line, data.noSales)}
+                          {share && <span className="block text-xs font-normal text-fg3 sm:hidden">{share} of net revenue</span>}
+                        </td>
+                        <td className={`${wide} whitespace-nowrap px-2 py-2 text-right tabular-nums text-fg2`}>{share ?? "—"}</td>
                         {data.comp && (
-                          <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-fg2">
+                          <td className={`${wide} whitespace-nowrap px-2 py-2 text-right tabular-nums text-fg2`}>
                             {then && !(data.noSales && SALES_LINES.has(r.key)) && !(CONNECTOR_PENDING[r.key] && !then[r.key]?.n) ? <span className="inline-flex items-center gap-2">{signed(r.kind, then[r.key]?.value ?? 0)}
                               {strong && line?.value != null && then[r.key]?.value != null && <Delta now={line.value} then={then[r.key].value!} />}</span> : "—"}
                           </td>
@@ -170,10 +178,10 @@ function MisStatement({ data, lines }: { data: MisData; lines: MisLines }) {
                       </tr>
                       {isOpen && subs.map((s) => (
                         <tr key={s.category_id} className="text-fg2">
-                          <td className="py-1.5 pl-10 pr-2">{s.label} <span className="text-xs text-fg3">· {s.n} {s.n === 1 ? "entry" : "entries"}</span></td>
+                          <td className="py-1.5 pl-6 pr-2 sm:pl-10">{s.label} <span className="text-xs text-fg3">· {s.n} {s.n === 1 ? "entry" : "entries"}</span></td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">−{moneyExact(s.value)}</td>
-                          <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{net ? percent(s.value / net) : "—"}</td>
-                          {data.comp && <td />}
+                          <td className={`${wide} whitespace-nowrap px-2 py-1.5 text-right tabular-nums`}>{net ? percent(s.value / net) : "—"}</td>
+                          {data.comp && <td className={wide} />}
                         </tr>
                       ))}
                     </Fragment>
@@ -321,7 +329,7 @@ function Channels({ data, onChannel }: { data: MisData; onChannel: (id: string) 
             const r = row(lines);
             return {
               id, label: CHANNEL_NAME[id], value: r.net,
-              note: <>CM2 margin {r.margin} · {r.orders.toLocaleString("en-IN")} orders · <button type="button" className="cursor-pointer underline hover:text-fg1" onClick={() => onChannel(id)}>Open</button></>,
+              note: <>CM2 margin {r.margin} · {r.orders.toLocaleString("en-IN")} orders · <button type="button" className="-my-2 cursor-pointer px-1 py-2 underline hover:text-fg1" onClick={() => onChannel(id)}>Open</button></>,
             };
           })} />
       )}
@@ -338,6 +346,186 @@ function Events({ data }: { data: MisData }) {
       {rows.length === 0 ? <p className="mt-4 text-sm text-fg3">No Offline events expenses in this period.</p> : (
         <HBars format={moneyShort} higherIsBetter={false}
           rows={rows.map((r) => ({ id: r.event, label: r.event, value: r.value, note: `${r.n} ${r.n === 1 ? "entry" : "entries"}` }))} />
+      )}
+    </ChartCard>
+  );
+}
+
+const TOP_PRODUCTS = 8;
+
+/** Net revenue and margin by product (Shopify line items). Show table lists every product. */
+function Products({ data }: { data: MisData }) {
+  if (data.noSales) return null;
+  if (data.products.error) return <Card className="p-5 text-sm text-loss">Could not load sales by product: {data.products.error}</Card>;
+  const rows = data.products.data ?? [];
+  const cov = data.coverage.data ?? null;
+  const shown = rows.slice(0, TOP_PRODUCTS);
+  const noCost = rows.filter((r) => r.units_no_cost > 0);
+  const marginOf = (r: (typeof rows)[number]) => (r.margin == null ? null : percent(r.margin));
+  // returns per product: units shipped and returned on all the period's orders (mis_product_returns)
+  const returns = new Map((data.productReturns.data ?? []).map((x) => [x.product_key, x]));
+  const returnOf = (key: string) => returns.get(key);
+  const returnNote = (key: string) => {
+    const x = returnOf(key);
+    return x && x.return_rate != null ? ` · ${percent(x.return_rate)} returned` : "";
+  };
+  return (
+    <ChartCard title="Sales by product" sub={`Net revenue · ${rangeLabel(data.range)} · ${CHANNEL_NAME[data.channel]}`}
+      table={{ columns: ["Product", "Units", "Net revenue", "Cost of goods", "Gross profit", "Margin", "Orders", "Units shipped", "Returned or RTO", "Return rate"],
+        rows: rows.map((r) => [r.title, r.units.toLocaleString("en-IN"), moneyExact(r.net),
+          r.cogs == null ? "No Shopify cost" : moneyExact(r.cogs), r.gross_profit == null ? "—" : moneyExact(r.gross_profit),
+          marginOf(r) ?? "—", r.orders.toLocaleString("en-IN"),
+          (returnOf(r.product_key)?.units_shipped ?? 0).toLocaleString("en-IN"), (returnOf(r.product_key)?.units_returned ?? 0).toLocaleString("en-IN"),
+          returnOf(r.product_key)?.return_rate == null ? "—" : percent(returnOf(r.product_key)!.return_rate!)]) }}>
+      {rows.length === 0 ? (
+        <p className="mt-4 text-sm text-fg3">
+          {cov && cov.kept_orders > 0
+            ? "No product details for these orders yet. Products show for orders synced from now on."
+            : `No sales in ${rangeLabel(data.range)}.`}
+        </p>
+      ) : (
+        <>
+          <HBars format={moneyShort}
+            rows={shown.map((r) => ({
+              id: r.product_key, label: r.title, value: r.net,
+              note: `${marginOf(r) ? `${marginOf(r)} margin` : "Margin not available: no Shopify cost"} · ${r.units.toLocaleString("en-IN")} unit${r.units === 1 ? "" : "s"}${returnNote(r.product_key)}`,
+            }))} />
+          {rows.length > TOP_PRODUCTS && <p className="mt-3 text-xs text-fg3">{rows.length - TOP_PRODUCTS} more product{rows.length - TOP_PRODUCTS === 1 ? "" : "s"} in Show table.</p>}
+          {returns.size > 0 && <p className="mt-3 text-xs text-fg3">Returned: units on RTO or returned orders ÷ units shipped, counting every order of the period (not only kept ones).</p>}
+          {noCost.length > 0 && (
+            <p className="mt-3 text-xs text-attention">
+              Landing Cost incomplete: {noCost.slice(0, 3).map((r) => r.title).join(", ")}{noCost.length > 3 ? ` and ${noCost.length - 3} more` : ""} {noCost.length === 1 ? "has" : "have"} no cost in Shopify, so {noCost.length === 1 ? "its" : "their"} margin is not shown.
+            </p>
+          )}
+        </>
+      )}
+      {cov && cov.kept_orders > 0 && cov.orders_with_lines < cov.kept_orders && (
+        <p className="mt-3 text-xs text-fg3">
+          Product details cover {cov.orders_with_lines.toLocaleString("en-IN")} of {cov.kept_orders.toLocaleString("en-IN")} orders:
+          {" "}{moneyExact(cov.net_without_lines)} of net revenue is from orders without product details, mostly orders synced before they were read.
+        </p>
+      )}
+      {cov && cov.orders_with_lines > 0 && cov.order_level !== 0 && (
+        <p className="mt-3 text-xs text-fg3">
+          {cov.order_level < 0
+            ? `Products add up to ${moneyExact(-cov.order_level)} more than their orders' net revenue: amounts such as GST on shipping come off the order, not a product.`
+            : `${moneyExact(cov.order_level)} of their orders' net revenue is at order level, not in any product (for example a discount on shipping).`}
+        </p>
+      )}
+    </ChartCard>
+  );
+}
+
+const STATUS_NAME: Record<string, string> = {
+  placed: "Placed", fulfilled: "Fulfilled", delivered: "Delivered", cancelled: "Cancelled", rto: "RTO", returned: "Returned",
+};
+const PAYMENT_NAME: Record<string, string> = { prepaid: "Prepaid", cod: "COD" };
+const CUSTOMER_NAME: Record<string, string> = { new: "New customer", returning: "Returning customer" };
+
+/** Every order in the period, one row each; only kept orders count in the MIS. */
+function OrdersTable({ rows }: { rows: OrderRow[] }) {
+  if (rows.length === 0) return <p className="mt-4 text-sm text-fg3">No orders in this period.</p>;
+  const head = ["Order", "Date", "Channel", "Status", "Payment", "Customer", "Courier", "Ad source", "Discount code", "Products",
+    "Net revenue", "Cost of goods", "Gross profit", "Margin", "Refunded", "Shipping charged"];
+  const RIGHT = 10;
+  const status = (r: OrderRow) => `${STATUS_NAME[r.status] ?? r.status}${r.kept ? "" : " · not counted"}`;
+  return (
+    <>
+    <ul className="thin-scroll relative mt-4 grid max-h-[36rem] gap-2.5 overflow-y-auto sm:hidden">
+      {rows.map((r) => (
+        <li key={r.order_name} className={`rounded-xl bg-sunken px-3.5 py-3 text-sm ${r.kept ? "" : "text-fg3"}`}>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="font-medium">{r.order_name}</span>
+            <span className="font-semibold tabular-nums">{moneyExact(r.net)}</span>
+          </div>
+          <p className="mt-0.5 text-xs text-fg2">
+            {dayLabel(r.placed_on)} · {CHANNEL_NAME[r.channel] ?? r.channel} · {status(r)}{r.payment_mode ? ` · ${PAYMENT_NAME[r.payment_mode] ?? r.payment_mode}` : ""}
+          </p>
+          <p className="mt-1.5">{r.products ?? <span className="text-fg3">No product details</span>}</p>
+          {(r.customer || r.couriers || r.ad_source || r.discount_codes) && (
+            <p className="mt-1 text-xs text-fg2">
+              {[r.customer && CUSTOMER_NAME[r.customer], r.couriers && `Courier ${r.couriers}`, r.ad_source && `From ${r.ad_source}`,
+                r.discount_codes && `Code ${r.discount_codes}`].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          {(r.refunded != null || (r.shipping_charged ?? 0) > 0) && (
+            <p className="mt-1 text-xs text-fg2 tabular-nums">
+              {[r.refunded != null && `Refunded ${moneyExact(r.refunded)}`, (r.shipping_charged ?? 0) > 0 && `Shipping charged ${moneyExact(r.shipping_charged!)}`].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          <p className="mt-1 text-xs text-fg2 tabular-nums">
+            {r.cogs == null ? "No Shopify cost" : `Cost ${moneyExact(r.cogs)}`}
+            {r.gross_profit != null && ` · Profit ${moneyExact(r.gross_profit)}`}
+            {r.margin != null && ` · ${percent(r.margin)} margin`}
+          </p>
+        </li>
+      ))}
+    </ul>
+    <div className="thin-scroll relative mt-4 hidden max-h-[32rem] overflow-auto sm:block">
+      <table className="w-full min-w-[88rem] text-sm tabular-nums">
+        <thead className="sticky top-0 bg-surface">
+          <tr className="text-left text-fg3">
+            {head.map((c, i) => <th key={c} className={`py-2 pr-3 font-medium whitespace-nowrap ${i >= RIGHT ? "text-right" : ""}`}>{c}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.order_name} className={`border-t border-line align-top ${r.kept ? "" : "text-fg3"}`}>
+              <td className="py-2 pr-3 font-medium whitespace-nowrap">{r.order_name}</td>
+              <td className="py-2 pr-3 whitespace-nowrap">{dayLabel(r.placed_on)}</td>
+              <td className="py-2 pr-3 whitespace-nowrap">{CHANNEL_NAME[r.channel] ?? r.channel}</td>
+              <td className="py-2 pr-3 whitespace-nowrap">{STATUS_NAME[r.status] ?? r.status}{r.kept ? null : <span className="block text-xs">Not counted</span>}</td>
+              <td className="py-2 pr-3 whitespace-nowrap">{r.payment_mode ? PAYMENT_NAME[r.payment_mode] ?? r.payment_mode : "—"}</td>
+              <td className="py-2 pr-3 whitespace-nowrap">{r.customer ? CUSTOMER_NAME[r.customer] ?? r.customer : "—"}</td>
+              <td className="py-2 pr-3 whitespace-nowrap capitalize">{r.couriers ?? "—"}</td>
+              <td className="max-w-[12rem] py-2 pr-3">{r.ad_source ?? "—"}</td>
+              <td className="max-w-[10rem] py-2 pr-3">{r.discount_codes ?? "—"}</td>
+              <td className="max-w-[16rem] py-2 pr-3">{r.products ?? <span className="text-fg3">No product details</span>}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{moneyExact(r.net)}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{r.cogs == null ? "No Shopify cost" : moneyExact(r.cogs)}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{r.gross_profit == null ? "—" : moneyExact(r.gross_profit)}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{r.margin == null ? "—" : percent(r.margin)}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{r.refunded == null ? "—" : moneyExact(r.refunded)}</td>
+              <td className="py-2 pr-3 text-right whitespace-nowrap">{(r.shipping_charged ?? 0) > 0 ? moneyExact(r.shipping_charged!) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    </>
+  );
+}
+
+/** Orders kept, cancelled and returned in the period; Show table lists every order. */
+function Orders({ data, lines }: { data: MisData; lines: MisLines }) {
+  if (data.noSales) return null;
+  if (data.orders.error) return <Card className="p-5 text-sm text-loss">Could not load the orders: {data.orders.error}</Card>;
+  const rows = data.orders.data ?? [];
+  const placed = lines.orders_placed?.value ?? 0;
+  const cancelRate = lines.cancel_rate?.value;
+  const rtoRate = lines.rto_rate?.value;
+  const bars = [
+    { id: "kept", label: "Kept", value: lines.orders?.value ?? 0, note: `${placed.toLocaleString("en-IN")} placed in all` },
+    { id: "cancelled", label: "Cancelled", value: lines.cancelled_orders?.value ?? 0,
+      note: cancelRate == null ? undefined : `${percent(cancelRate)} of orders placed` },
+    { id: "rto", label: "Returned or RTO", value: lines.rto_orders?.value ?? 0,
+      note: rtoRate == null ? undefined : `${percent(rtoRate)} of orders shipped` },
+  ];
+  const count = (v: number) => Math.round(v).toLocaleString("en-IN");
+  return (
+    <ChartCard title="Orders" sub={`${rangeLabel(data.range)} · ${CHANNEL_NAME[data.channel]}`}
+      tableView={<>
+        <OrdersTable rows={rows} />
+        {rows.length >= 2000 && <p className="mt-2 text-xs text-fg3">Showing the newest 2,000 orders.</p>}
+      </>}>
+      {placed === 0 ? <p className="mt-4 text-sm text-fg3">No orders in {rangeLabel(data.range)}.</p> : (
+        <>
+          <HBars format={count} rows={bars} />
+          <p className="mt-3 text-xs text-fg3">
+            Show table for every order: payment, customer, courier, ad source, discount code, products, net revenue, cost, margin,
+            refunds and shipping charged.
+          </p>
+        </>
       )}
     </ChartCard>
   );
@@ -421,6 +609,9 @@ export function MisView({ data, onChannel }: { data: MisData; onChannel: (id: st
         </div>
       )}
       {!(all && !data.noSales) && <KeyNumbers lines={lines} channel={data.channel} noSales={data.noSales} />}
+      <Products data={data} />
+      <Orders data={data} lines={lines} />
+      <MisInsights data={data} />
       {monthly.length > 1 && !data.noSales && (
         <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
           {trend("net_revenue", "Net Revenue by month")}

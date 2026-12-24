@@ -1,0 +1,278 @@
+"use client";
+
+// More MIS cards from the order details: COD vs prepaid, couriers, new vs returning customers,
+// shipping charged vs cost, discount codes, ad sources and refunds. Every figure comes from a
+// metric in the database (see supabase/migrations/20261224000300_order_extras.sql): nothing is added up here.
+import { moneyExact, moneyShort, percent } from "@/lib/format";
+import type { MisData, Settled } from "@/lib/mis";
+import { CHANNELS, rangeLabel } from "@/lib/period";
+import { Card } from "./kit";
+import { ChartCard, DataTable, HBars } from "./viz";
+
+const CHANNEL_NAME = Object.fromEntries(CHANNELS.map((c) => [c.id, c.label])) as Record<string, string>;
+const MODE_NAME: Record<string, string> = { cod: "Cash on delivery", prepaid: "Prepaid", unknown: "Payment not known" };
+const SEGMENT_NAME: Record<string, string> = { new: "New customers", returning: "Returning customers", unknown: "No customer on the order" };
+const COURIER_NAME: Record<string, string> = { delhivery: "Delhivery", shadowfax: "Shadowfax", velocity: "Velocity", bluedart: "Blue Dart" };
+const n = (v: number) => Math.round(v).toLocaleString("en-IN");
+const pct = (v: number | null) => (v == null ? "—" : percent(v));
+const plural = (v: number, one: string, many = `${one}s`) => `${n(v)} ${v === 1 ? one : many}`;
+
+function Failed({ title, error }: { title: string; error: string }) {
+  return <Card className="p-5 text-sm text-loss">Could not load {title}: {error}</Card>;
+}
+const Empty = ({ children }: { children: React.ReactNode }) => <p className="mt-4 text-sm text-fg3">{children}</p>;
+
+function sub(data: MisData, what?: string) {
+  return `${what ? `${what} · ` : ""}${rangeLabel(data.range)} · ${CHANNEL_NAME[data.channel]}`;
+}
+
+/** Cancel and return rates for cash on delivery against prepaid orders. */
+function PaymentModes({ data }: { data: MisData }) {
+  const s = data.paymentModes;
+  if (s.error) return <Failed title="COD vs prepaid" error={s.error} />;
+  const rows = s.data ?? [];
+  return (
+    <ChartCard title="Cash on delivery vs prepaid" sub={sub(data, "Orders placed")}
+      table={{ columns: ["Payment", "Placed", "Kept", "Cancelled", "Cancel rate", "Returned or RTO", "Return rate", "Net revenue"],
+        rows: rows.map((r) => [MODE_NAME[r.mode] ?? r.mode, n(r.placed), n(r.kept), n(r.cancelled), pct(r.cancel_rate),
+          n(r.rto), pct(r.rto_rate), moneyExact(r.net)]) }}>
+      {rows.length === 0 ? <Empty>No orders in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <p className="mt-4 text-xs font-medium uppercase tracking-[0.06em] text-fg3">Cancelled, of orders placed</p>
+          <HBars format={(v) => percent(v)} higherIsBetter={false} tone="loss"
+            rows={rows.map((r) => ({ id: `c-${r.mode}`, label: MODE_NAME[r.mode] ?? r.mode, value: r.cancel_rate ?? 0,
+              note: `${n(r.cancelled)} of ${plural(r.placed, "order")}` }))} />
+          <p className="mt-5 text-xs font-medium uppercase tracking-[0.06em] text-fg3">Returned or RTO, of orders shipped</p>
+          <HBars format={(v) => percent(v)} higherIsBetter={false} tone="loss"
+            rows={rows.map((r) => ({ id: `r-${r.mode}`, label: MODE_NAME[r.mode] ?? r.mode, value: r.rto_rate ?? 0,
+              note: `${n(r.rto)} of ${plural(r.shipped, "shipped order")} · ${moneyShort(r.net)} net revenue kept` }))} />
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+/** RTO rate per courier, for the shipments of the period's orders. */
+function Couriers({ data }: { data: MisData }) {
+  const s = data.couriers;
+  if (s.error) return <Failed title="couriers" error={s.error} />;
+  const rows = s.data ?? [];
+  return (
+    <ChartCard title="Couriers" sub={sub(data, "RTO rate")}
+      table={{ columns: ["Courier", "Shipments", "Delivered", "RTO", "In transit", "RTO rate", "Freight and RTO charges"],
+        rows: rows.map((r) => [COURIER_NAME[r.courier] ?? r.courier, n(r.shipments), n(r.delivered), n(r.rto), n(r.in_transit),
+          pct(r.rto_rate), moneyExact(r.freight)]) }}>
+      {rows.length === 0 ? <Empty>No shipments for orders in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <HBars format={(v) => percent(v)} higherIsBetter={false} tone="loss"
+            rows={rows.map((r) => ({ id: r.courier, label: COURIER_NAME[r.courier] ?? r.courier, value: r.rto_rate ?? 0,
+              note: `${plural(r.shipments, "shipment")} · ${n(r.delivered)} delivered · ${n(r.rto)} RTO${r.in_transit ? ` · ${n(r.in_transit)} on the way` : ""}` }))} />
+          <p className="mt-3 text-xs text-fg3">RTO rate: RTO ÷ (delivered + RTO). Shipments still on the way are left out.</p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+/** Net revenue from new and returning customers (kept orders). */
+function Customers({ data }: { data: MisData }) {
+  const s = data.customers;
+  if (s.error) return <Failed title="customers" error={s.error} />;
+  const rows = s.data ?? [];
+  return (
+    <ChartCard title="New vs returning customers" sub={sub(data, "Net revenue")}
+      table={{ columns: ["Customers", "Orders", "People", "Net revenue", "Average order"],
+        rows: rows.map((r) => [SEGMENT_NAME[r.segment] ?? r.segment, n(r.orders), r.segment === "unknown" ? "—" : n(r.customers),
+          moneyExact(r.net), r.aov == null ? "—" : moneyExact(r.aov)]) }}>
+      {rows.length === 0 ? <Empty>No kept orders in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <HBars format={moneyShort}
+            rows={rows.map((r) => ({ id: r.segment, label: SEGMENT_NAME[r.segment] ?? r.segment, value: r.net,
+              note: `${plural(r.orders, "order")}${r.segment === "unknown" ? "" : ` · ${plural(r.customers, "customer")}`}${r.aov == null ? "" : ` · ${moneyShort(r.aov)} average order`}` }))} />
+          <p className="mt-3 text-xs text-fg3">
+            New: the customer&apos;s first order in the store. Shopify gives this app the last 60 days of orders only, so a customer
+            whose earlier order is older still counts as returning, but long-term history is not here yet.
+          </p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+/** Shipping charged to customers against what shipping cost. */
+function Shipping({ data }: { data: MisData }) {
+  const s = data.shipping;
+  if (s.error) return <Failed title="shipping" error={s.error} />;
+  const r = s.data;
+  return (
+    <ChartCard title="Shipping charged vs cost" sub={sub(data)}
+      table={r ? { columns: ["Line", "Amount", "Count"], rows: [
+        ["Charged to customers", moneyExact(r.charged), `${n(r.charged_orders)} of ${plural(r.kept_orders, "kept order")}`],
+        ["Shipping cost (MIS)", moneyExact(r.cost), plural(r.cost_n, "entry", "entries")],
+        ["Paid back by customers", pct(r.recovered), ""]] } : undefined}>
+      {!r || (r.charged === 0 && r.cost === 0) ? <Empty>No shipping charged or paid in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <HBars format={moneyShort}
+            rows={[{ id: "charged", label: "Charged to customers", value: r.charged, note: `On ${n(r.charged_orders)} of ${plural(r.kept_orders, "kept order")}` },
+              { id: "cost", label: "Shipping cost", value: r.cost, note: "Courier freight, RTO charges and shipping expenses (MIS line)" }]} />
+          <p className="mt-3 text-sm">
+            Customers paid back <span className="font-semibold">{pct(r.recovered)}</span> of the shipping cost.
+          </p>
+          <p className="mt-1 text-xs text-fg3">Shipping charged is not part of Gross Sales or net revenue in the MIS.</p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+/** Discount per code on kept orders. */
+function DiscountCodes({ data }: { data: MisData }) {
+  const s = data.discountCodes;
+  if (s.error) return <Failed title="discount codes" error={s.error} />;
+  const rows = s.data ?? [];
+  return (
+    <ChartCard title="Discount codes" sub={sub(data, "Discount given")}
+      table={{ columns: ["Code", "Orders", "Discount", "Net revenue"],
+        rows: rows.map((r) => [r.code, n(r.orders), moneyExact(r.discount), moneyExact(r.net)]) }}>
+      {rows.length === 0 ? <Empty>No discount codes on kept orders in {rangeLabel(data.range)}, or these orders have not been synced since codes were read.</Empty> : (
+        <>
+          <HBars format={moneyShort} higherIsBetter={false}
+            rows={rows.slice(0, 8).map((r) => ({ id: r.code, label: r.code, value: r.discount,
+              note: `${plural(r.orders, "order")} · ${moneyShort(r.net)} net revenue` }))} />
+          {rows.length > 8 && <p className="mt-3 text-xs text-fg3">{rows.length - 8} more in Show table.</p>}
+          <p className="mt-3 text-xs text-fg3">An order with two codes counts half its discount to each.</p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+const sourceLabel = (source: string, medium: string | null) =>
+  `${source === "unknown" ? "No ad source" : source}${medium ? ` · ${medium}` : ""}`;
+
+/** Net revenue per ad source, from the checkout's utm fields. */
+function AdSources({ data }: { data: MisData }) {
+  const s = data.adSources;
+  if (s.error) return <Failed title="ad sources" error={s.error} />;
+  const rows = s.data ?? [];
+  return (
+    <ChartCard title="Ad sources" sub={sub(data, "Net revenue")}
+      table={{ columns: ["Source", "Orders placed", "Kept", "Net revenue"],
+        rows: rows.map((r) => [sourceLabel(r.source, r.medium), n(r.placed), n(r.kept), moneyExact(r.net)]) }}>
+      {rows.length === 0 ? <Empty>No orders in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <HBars format={moneyShort}
+            rows={rows.slice(0, 8).map((r) => ({ id: `${r.source}-${r.medium}`, label: sourceLabel(r.source, r.medium), value: r.net,
+              note: `${n(r.kept)} of ${plural(r.placed, "order")} kept` }))} />
+          {rows.length > 8 && <p className="mt-3 text-xs text-fg3">{rows.length - 8} more in Show table.</p>}
+          <p className="mt-3 text-xs text-fg3">
+            From the utm fields the checkout (Razorpay Magic Checkout) writes on each order, else Shopify&apos;s visit data.
+            No ad source: neither was on the order, or it has not been synced since.
+          </p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+/** Refunds: partial refunds on kept orders are not taken off net revenue. */
+function Refunds({ data }: { data: MisData }) {
+  const s = data.refunds;
+  if (s.error) return <Failed title="refunds" error={s.error} />;
+  const rows = s.data ?? [];
+  const partial = rows.find((r) => r.kind === "partial");
+  const full = rows.find((r) => r.kind === "returned_cancelled");
+  return (
+    <ChartCard title="Refunds" sub={sub(data, "On orders placed")}
+      table={{ columns: ["On", "Orders", "Refunds", "Amount", "Units"],
+        rows: rows.map((r) => [r.kind === "partial" ? "On kept orders (partial)" : "On cancelled or returned orders", n(r.orders), n(r.refunds),
+          moneyExact(r.amount), n(r.units)]) }}>
+      {rows.length === 0 ? <Empty>No refunds on orders placed in {rangeLabel(data.range)}, or these orders have not been synced since refunds were read.</Empty> : (
+        <>
+          <HBars format={moneyShort} higherIsBetter={false}
+            rows={[
+              ...(partial ? [{ id: "partial", label: "Partial refunds on kept orders", value: partial.amount, note: plural(partial.orders, "order") }] : []),
+              ...(full ? [{ id: "full", label: "On cancelled or returned orders", value: full.amount, note: plural(full.orders, "order") }] : []),
+            ]} />
+          <p className={`mt-3 text-xs ${partial ? "text-attention" : "text-fg3"}`}>
+            {partial
+              ? `Partial refunds (${moneyExact(partial.amount)}) are not taken off net revenue in the MIS yet: the order still counts in full.`
+              : "No partial refunds: every refund here is on an order the MIS already leaves out."}
+            {" "}Refund amounts can include shipping and GST.
+          </p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+const STATE_NAME: Record<string, string> = {
+  AN: "Andaman & Nicobar", AP: "Andhra Pradesh", AR: "Arunachal Pradesh", AS: "Assam", BR: "Bihar", CH: "Chandigarh",
+  CT: "Chhattisgarh", CG: "Chhattisgarh", DN: "Dadra & Nagar Haveli", DD: "Daman & Diu", DL: "Delhi", GA: "Goa", GJ: "Gujarat",
+  HR: "Haryana", HP: "Himachal Pradesh", JK: "Jammu & Kashmir", JH: "Jharkhand", KA: "Karnataka", KL: "Kerala", LA: "Ladakh",
+  LD: "Lakshadweep", MP: "Madhya Pradesh", MH: "Maharashtra", MN: "Manipur", ML: "Meghalaya", MZ: "Mizoram", NL: "Nagaland",
+  OR: "Odisha", OD: "Odisha", PY: "Puducherry", PB: "Punjab", RJ: "Rajasthan", SK: "Sikkim", TN: "Tamil Nadu", TS: "Telangana",
+  TG: "Telangana", TR: "Tripura", UP: "Uttar Pradesh", UK: "Uttarakhand", UT: "Uttarakhand", WB: "West Bengal",
+};
+const stateName = (code: string | null) => (!code || code === "unknown" ? "No shipping region" : STATE_NAME[code] ?? code);
+
+/** Net revenue and RTO rate per shipping state; Show table adds the pincodes with returns. */
+function Regions({ data }: { data: MisData }) {
+  const s = data.regions;
+  if (s.error) return <Failed title="regions" error={s.error} />;
+  const rows = s.data ?? [];
+  const pins = data.pincodes.data ?? [];
+  const known = rows.filter((r) => r.state !== "unknown");
+  const unknown = rows.find((r) => r.state === "unknown");
+  const tableView = (
+    <>
+      <DataTable table={{ columns: ["State", "Placed", "Kept", "Cancelled", "Returned or RTO", "RTO rate", "Net revenue"],
+        rows: rows.map((r) => [stateName(r.state), n(r.placed), n(r.kept), n(r.cancelled), n(r.rto), pct(r.rto_rate), moneyExact(r.net)]) }} />
+      <p className="mt-5 text-xs font-medium uppercase tracking-[0.06em] text-fg3">Pincodes with returns or RTO</p>
+      {pins.length === 0 ? <Empty>No pincode has a return or RTO in {rangeLabel(data.range)}.</Empty> : (
+        <DataTable table={{ columns: ["Pincode", "State", "Shipped", "Returned or RTO", "RTO rate"],
+          rows: pins.map((p) => [p.pincode, stateName(p.state), n(p.shipped), n(p.rto), pct(p.rto_rate)]) }} />
+      )}
+    </>
+  );
+  return (
+    <ChartCard title="Orders by state" sub={sub(data, "Net revenue")} tableView={tableView}>
+      {known.length === 0 ? (
+        <Empty>No shipping regions for orders in {rangeLabel(data.range)} yet: they show for orders synced from now on.</Empty>
+      ) : (
+        <>
+          <HBars format={moneyShort}
+            rows={known.slice(0, 8).map((r) => ({ id: r.state, label: stateName(r.state), value: r.net,
+              note: `${plural(r.placed, "order")} · ${r.rto_rate == null ? "nothing shipped yet" : `${percent(r.rto_rate)} returned or RTO`}` }))} />
+          {known.length > 8 && <p className="mt-3 text-xs text-fg3">{known.length - 8} more states in Show table, with the pincodes that had returns.</p>}
+          {unknown && unknown.placed > 0 && (
+            <p className="mt-3 text-xs text-fg3">
+              {plural(unknown.placed, "order")} with no shipping region (pickup, in-store or not synced since): {moneyShort(unknown.net)} net revenue.
+            </p>
+          )}
+          <p className="mt-1 text-xs text-fg3">Only the state and pincode of the shipping address are read, never names or street addresses.</p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
+const loaded = (s: Settled<unknown>) => s.data !== undefined || s.error !== undefined;
+
+export function MisInsights({ data }: { data: MisData }) {
+  if (data.noSales) return null;
+  const all = [data.paymentModes, data.couriers, data.customers, data.shipping, data.discountCodes, data.adSources, data.refunds];
+  if (!all.some(loaded)) return null;
+  return (
+    <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
+      <PaymentModes data={data} />
+      <Couriers data={data} />
+      <Customers data={data} />
+      <Shipping data={data} />
+      <Regions data={data} />
+      <AdSources data={data} />
+      <DiscountCodes data={data} />
+      <Refunds data={data} />
+    </div>
+  );
+}

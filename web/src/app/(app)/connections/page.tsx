@@ -228,7 +228,7 @@ function ConnectionsPage() {
               )}
               <label htmlFor="shop" className="text-sm font-medium">Your Shopify store</label>
               <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
-                <input id="shop" className="field min-w-0 flex-1" placeholder="yourstore.myshopify.com" autoComplete="off"
+                <input id="shop" className="field w-full min-w-0 sm:flex-1" placeholder="yourstore.myshopify.com" autoComplete="off"
                   spellCheck={false} value={shopInput} onChange={(e) => setShopInput(e.target.value)} disabled={busy}
                   aria-describedby="shop-hint" />
                 <button className="btn-primary whitespace-nowrap" disabled={busy || !shopInput.trim()}>

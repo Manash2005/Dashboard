@@ -8,15 +8,21 @@ import pytest
 from app.connectors import ConnectorError
 from app.connectors.shopify import ShopifyConnector, courier_key, sales_channel
 from tests.conftest import fixture
+from tests.test_sync import order_extras_nodes, order_lines_nodes, order_region_nodes
 
 CONFIG = {"shop": "acme-test.myshopify.com"}
 UNIT_COSTS = {"gid://shopify/ProductVariant/1": "210.50", "gid://shopify/ProductVariant/2": "99.00",
               "gid://shopify/ProductVariant/9": None}
 
 
+PRODUCTS = {"gid://shopify/ProductVariant/1": {"id": "gid://shopify/Product/100", "title": "Rudraksha Mala"},
+            "gid://shopify/ProductVariant/2": {"id": "gid://shopify/Product/200", "title": "Incense Sticks"}}
+
+
 def variant_nodes(ids):
-    return [{"id": i, "inventoryItem": {"unitCost": None if UNIT_COSTS.get(i) is None
-                                         else {"amount": UNIT_COSTS[i], "currencyCode": "INR"}}} for i in ids]
+    return [{"id": i, "product": PRODUCTS.get(i),
+             "inventoryItem": {"unitCost": None if UNIT_COSTS.get(i) is None
+                               else {"amount": UNIT_COSTS[i], "currencyCode": "INR"}}} for i in ids]
 
 
 def pages_handler(throttle_first: bool = False):
@@ -29,6 +35,12 @@ def pages_handler(throttle_first: bool = False):
             return httpx.Response(200, json={"errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}]})
         if "VariantCosts" in body["query"]:
             return httpx.Response(200, json={"data": {"nodes": variant_nodes(body["variables"]["ids"])}})
+        if "OrderLines" in body["query"]:
+            return httpx.Response(200, json={"data": {"nodes": order_lines_nodes(body["variables"]["ids"])}})
+        if "OrderExtras" in body["query"]:
+            return httpx.Response(200, json={"data": {"nodes": order_extras_nodes(body["variables"]["ids"])}})
+        if "OrderRegion" in body["query"]:
+            return httpx.Response(200, json={"data": {"nodes": order_region_nodes(body["variables"]["ids"])}})
         page = "shopify_orders_page2.json" if body["variables"]["after"] == "CURSOR1" else "shopify_orders_page1.json"
         return httpx.Response(200, json=fixture(page))
     return handler
@@ -41,7 +53,8 @@ def test_fetch_pages_through_orders_and_retries_throttling(make_ctx):
     assert [r.external_id for r in records] == [f"gid://shopify/Order/{n}" for n in (5001, 5002, 5003, 5004)] + [
         f"gid://shopify/ProductVariant/{n}" for n in (1, 2, 9)]
     reqs = ctx.recorder.requests
-    assert len(reqs) == 4 and waits == [2.0], "throttled, page 1, page 2, one unit-cost query"
+    assert len(reqs) == 7 and waits == [2.0], "throttled, page 1, page 2, one line, extras and region query (4 orders), one unit-cost query"
+    assert json.loads(reqs[3].content)["variables"]["ids"] == [f"gid://shopify/Order/{n}" for n in (5001, 5002, 5003, 5004)]
     assert str(reqs[0].url) == "https://acme-test.myshopify.com/admin/api/2026-10/graphql.json"
     assert reqs[0].headers["X-Shopify-Access-Token"] == "shpat_test"
     v = json.loads(reqs[1].content)["variables"]
@@ -55,6 +68,10 @@ def test_query_stays_within_shopifys_cost_limit():
     assert shopify.PAGE_SIZE * shopify.LINE_ITEMS <= 250
     assert "lineItems(first: 25)" in shopify.ORDERS_QUERY and "inventoryItem" not in shopify.ORDERS_QUERY
     assert "pageInfo { hasNextPage }" in shopify.ORDERS_QUERY
+    # measured on a live store: about 9 points an order with 25 lines requested; keep well under 1,000
+    assert shopify.LINES_BATCH * shopify.LINES_COST_PER_ORDER <= 250
+    assert "discountAllocations" in shopify.ORDER_LINES_QUERY and "lineItems(first: 25)" in shopify.ORDER_LINES_QUERY
+    assert "product { id title }" in shopify.VARIANT_COSTS_QUERY
 
 
 def test_throttle_waits_for_the_bucket_to_refill():
@@ -117,6 +134,37 @@ def test_normalize_orders(make_ctx):
                                 "shipped_at": "2026-11-21T06:00:00Z", "status": "in_transit"}]
     assert batch.transactions == []
 
+    # products on each order; orders without line details (#1003) send none
+    assert [o["order_external_id"] for o in batch.order_lines] == ["#1001", "#1002"]
+    l1, l2 = batch.order_lines[0]["lines"]
+    assert l1 == {"line_key": "gid://shopify/LineItem/11", "product_key": "gid://shopify/Product/100",
+                  "product_title": "Rudraksha Mala", "variant_title": "5 mukhi", "sku": "RM-5", "quantity": 2,
+                  "gross_minor": 100000, "discount_minor": 8000, "tax_minor": 14034, "net_minor": 77966,
+                  "unit_cost_minor": 21050}
+    assert l2["sku"] is None and l2["variant_title"] is None and l2["net_minor"] == 18000 - 2000 - 2441
+    # the lines add up to the order: order-level discounts are allocated to them
+    assert sum(x["net_minor"] for x in (l1, l2)) == o1["gross_minor"] - o1["discount_minor"] - o1["tax_minor"]
+    assert sum(x["discount_minor"] for x in (l1, l2)) == o1["discount_minor"]
+    # prices without GST: the line's gross adds its tax back, like the order's
+    (custom,) = batch.order_lines[1]["lines"]
+    assert custom["product_key"] == "custom:custom reading" and custom["unit_cost_minor"] is None
+    assert (custom["gross_minor"], custom["tax_minor"], custom["net_minor"]) == (59000, 9000, 50000)
+    assert custom["gross_minor"] == o2["gross_minor"]
+
+
+def test_lines_are_never_a_partial_set(make_ctx):
+    from app.connectors.base import RawRecord
+    from app.connectors.shopify import _lines
+    lines = order_lines_nodes(["gid://shopify/Order/5001"])[0]["lineItems"]
+    node = {"name": "#1001", "taxesIncluded": True, "lineItems": lines}
+    assert len(_lines(node, {}, {})) == 2
+    assert _lines({**node, "lineItems": {**lines, "pageInfo": {"hasNextPage": True}}}, {}, {}) is None
+    # an older raw payload (orders query only: quantity and variant) has no line details
+    old = fixture("shopify_orders_page1.json")["data"]["orders"]["nodes"][0]
+    assert _lines(old, {}, {}) is None
+    c = ShopifyConnector()
+    assert c.normalize([RawRecord(old["id"], old)], make_ctx(CONFIG)).order_lines == []
+
 
 def test_customer_key_is_per_workspace(make_ctx):
     a = make_ctx(CONFIG, handler=pages_handler())
@@ -148,12 +196,14 @@ def test_courier_keys():
     assert courier_key("Delhivery Surface", {"delhivery surface": "velocity"}) == "velocity"
 
 
-def test_graphql_access_denied_is_an_auth_error(make_ctx):
+def test_graphql_access_denied_is_a_permission_error_not_a_revoked_login(make_ctx):
+    """A field the app may not read (e.g. protected customer data) fails the orders query, but is
+    not a revoked token: reconnecting would not help, so it must not ask the founder to."""
     ctx = make_ctx(CONFIG, handler=lambda r: httpx.Response(200, json={
         "errors": [{"message": "Access denied for customer field.", "extensions": {"code": "ACCESS_DENIED"}}]}))
     with pytest.raises(ConnectorError) as e:
         ShopifyConnector().fetch(ctx)
-    assert e.value.code == "auth"
+    assert e.value.code == "access_denied"
 
 
 def test_missing_shop_is_a_config_error(make_ctx):
@@ -182,3 +232,60 @@ def test_csv_fallback_uses_the_same_rules(make_ctx):
     assert o2["status"] == "returned" and o2["payment_mode"] == "cod" and o2["sales_channel"] == "b2b"
     with pytest.raises(ConnectorError):
         c.parse_csv("Order,Total\n1,2\n", ctx)
+
+
+def lines_refused(code: str, *, single_ok: bool = False):
+    """Shopify answers the orders and unit costs, but refuses the line details query."""
+    calls = {"lines": 0}
+    base = pages_handler()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        if "OrderLines" in body["query"]:
+            calls["lines"] += 1
+            if single_ok and len(body["variables"]["ids"]) == 1 and body["variables"]["ids"][0] != "gid://shopify/Order/5002":
+                return httpx.Response(200, json={"data": {"nodes": order_lines_nodes(body["variables"]["ids"])}})
+            return httpx.Response(200, json={"errors": [{"message": "refused", "extensions": {"code": code}}]})
+        return base(req)
+    return handler, calls
+
+
+def test_orders_still_sync_when_shopify_refuses_the_line_details(make_ctx):
+    handler, calls = lines_refused("undefinedField")
+    ctx = make_ctx(CONFIG, handler=handler)
+    c = ShopifyConnector()
+    batch = c.normalize(c.fetch(ctx), ctx)
+    assert len(batch.orders) == 3 and batch.order_lines == []
+    assert calls["lines"] == 1, "a refused query is not asked again in the same run"
+    assert ctx.notes == {"lines_unavailable": 4}
+    assert batch.orders[0]["cogs_minor"] == 2 * 21050 + 9900, "order cost of goods comes from the orders query"
+
+
+def test_a_too_costly_line_query_is_retried_one_order_at_a_time(make_ctx):
+    handler, calls = lines_refused("MAX_COST_EXCEEDED", single_ok=True)
+    ctx = make_ctx(CONFIG, handler=handler)
+    c = ShopifyConnector()
+    batch = c.normalize(c.fetch(ctx), ctx)
+    assert [o["order_external_id"] for o in batch.order_lines] == ["#1001"], "#1002 alone is still refused"
+    assert ctx.notes == {"lines_unavailable": 1}
+    assert calls["lines"] == 1 + 4, "the batch is refused, then each of its 4 orders is asked alone"
+
+
+def test_ad_source_reads_utm_fields_then_razorpay_and_ignores_placeholders():
+    from app.connectors.shopify import _ad_source
+    assert _ad_source([{"key": "UTM_SOURCE", "value": " Instagram "}, {"key": "utm_medium", "value": "Paid_Social"}]) == (
+        "instagram", "paid_social", None)
+    assert _ad_source([{"key": "rzp_3p_utm", "value": "utm_source:chatgpt.com"}]) == ("chatgpt.com", None, None)
+    assert _ad_source([{"key": "rzp_3p_utm", "value": "utm_source:undefined||utm_medium:organic"}]) == (None, "organic", None)
+    assert _ad_source([{"key": "rzp_3p_utm", "value": "utm_source:(direct)||utm_medium:(none)"}]) == ("direct", None, None)
+    assert _ad_source([]) == (None, None, None)
+
+
+def test_gst_lines_are_grouped_by_type_and_rate():
+    from app.connectors.shopify import _extras
+    x = _extras({"taxLines": [{"title": "CGST 1.5%", "rate": 0.015, "priceSet": {"shopMoney": {"amount": "10.50"}}},
+                              {"title": "CGST 1.5%", "rate": 0.015, "priceSet": {"shopMoney": {"amount": "4.50"}}},
+                              {"title": "Cess", "rate": 0.01, "priceSet": {"shopMoney": {"amount": "1.00"}}},
+                              {"title": "VAT", "rate": 0.1, "priceSet": {"shopMoney": {"amount": "0"}}}]})
+    assert x["taxes"] == [{"tax_type": "CESS", "rate": 0.01, "amount_minor": 100}, {"tax_type": "CGST", "rate": 0.015, "amount_minor": 1500}]
+    assert x["discount_codes"] == [] and x["refunds"] == []

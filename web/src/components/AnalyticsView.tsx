@@ -89,7 +89,7 @@ function Statement({ now, then, data, className }: { now: Pnl; then: Pnl | null;
   return (
     <ChartCard title="Profit and loss" className={className}
       sub={`${rangeLabel(data.range)}${ch !== "all" ? ` · ${CHANNEL_NAME[ch]}` : ""}`}>
-      <div className="thin-scroll -mx-1 mt-4 overflow-x-auto px-1">
+      <div className="thin-scroll relative -mx-1 mt-4 overflow-x-auto px-1">
         <table className="w-full min-w-[520px] text-sm tabular-nums">
           <thead>
             <tr className="text-left whitespace-nowrap text-fg3">
@@ -376,7 +376,7 @@ export function AnalyticsView({ data }: { data: AnalyticsData }) {
                 return (
                   <ChartCard title="Couriers" sub={`Shipments sent · ${rangeLabel(data.range)}${noCompare(data, then)}`} tag={tag} className="xl:col-span-7">
                     {now.length === 0 ? <p className="mt-4 text-sm text-fg3">No shipments in this period.</p> : (
-                      <div className="thin-scroll mt-4 overflow-x-auto">
+                      <div className="thin-scroll relative mt-4 overflow-x-auto">
                         <table className="w-full min-w-[520px] text-sm tabular-nums">
                           <thead>
                             <tr className="text-left text-fg3">

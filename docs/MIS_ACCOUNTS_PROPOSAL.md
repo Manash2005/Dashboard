@@ -26,6 +26,26 @@ Branch: `feat/user-specific`. Written 22 Dec 2026 against Akshmala's production 
   Accounting page shows money spent on stock by month; stock left in Shopify is not shown or synced.
 - **Charts:** MIS and Accounting cards show a chart first (the Dashboard's kit) and the figures under
   Show table.
+- **Sales by product (24 Dec 2026):** the Shopify sync also reads each order's products (price,
+  discounts and GST per line) and the MIS shows net revenue, cost of goods and margin per product,
+  for kept orders and the channel in view. A product with no Shopify cost shows no margin (Landing
+  Cost incomplete). Orders synced before this have no product details until they are synced again;
+  the card says how much net revenue is not split by product.
+- **Orders (24 Dec 2026):** an MIS card with kept, cancelled and returned/RTO orders; Show table
+  lists every order in the period (products, net revenue, cost, margin), with cancelled and
+  returned orders marked "not counted". On phones each order is a small card. Migration
+  20261224000200 adds only a read function and a metric; it changes no rows.
+- **More order detail (24 Dec 2026):** MIS cards for COD vs prepaid (cancel and return rates),
+  couriers (RTO rate), new vs returning customers, shipping charged vs cost, ad sources (from the
+  checkout's utm fields), discount codes and refunds; a return rate per product; the orders table
+  gains customer, courier, ad source, code, refunded and shipping charged; Accounting gains a GST
+  card (collected by type, GST paid as credit, payable estimate). Migration 20261224000300 adds
+  three tables the sync fills and read-only metrics; it changes no existing rows. Orders get the
+  new details when they are synced again. Partial refunds are shown but not yet taken off net
+  revenue: that would change the MIS definition, so it waits for the founder's decision.
+- **Orders by state (24 Dec 2026):** net revenue and RTO rate per shipping state, and the pincodes
+  with returns (migration 20261224000400). Full order history and conversion rate wait on Shopify:
+  the app needs read_all_orders granted, and read_reports plus protected customer data (level 2).
 - **Payment fees and abandoned carts** show "Not available" until the Razorpay connector is built.
 - **Decision signals** are deferred.
 - **Deploy order:** the migration is additive and keeps the old P&L, so the live site keeps working

@@ -47,6 +47,12 @@ class Batch:
     orders: list[dict[str, Any]] = field(default_factory=list)
     shipments: list[dict[str, Any]] = field(default_factory=list)
     transactions: list[dict[str, Any]] = field(default_factory=list)
+    # products on each order: [{"order_external_id", "lines": [...]}], saved after the orders
+    # by connector_ingest_lines (not part of chunks(): every order must be saved first)
+    order_lines: list[dict[str, Any]] = field(default_factory=list)
+    # discount codes, checkout ad source, GST by type and refunds per order:
+    # [{"order_external_id", ...}], saved after the orders by connector_ingest_extras
+    order_extras: list[dict[str, Any]] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.raw) + len(self.orders) + len(self.shipments) + len(self.transactions)
@@ -93,6 +99,7 @@ class SyncContext:
     app_env: dict[str, str] = field(default_factory=dict)       # app-level OAuth client id / secret
     save_secret: Callable[[str], None] | None = None            # store a rotated credential at once
     needs_reauth: Callable[[], None] | None = None              # flag that the founder must reconnect
+    notes: dict[str, int] = field(default_factory=dict)         # counts the connector reports on the run
 
     def hashed(self, value: str) -> str:
         """A per-workspace hash for identifiers such as customer ids (no raw PII)."""

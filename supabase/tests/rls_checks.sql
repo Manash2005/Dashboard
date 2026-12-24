@@ -69,6 +69,49 @@ do $$ begin
   raise exception 'FAIL: a stock invoice with GST of the whole total was saved';
 exception when invalid_parameter_value then null;
 end $$;
+-- Products on each order (20261224000100)
+select pg_temp.ok((select count(*) from public.order_lines where workspace_id = 'b0000000-0000-4000-8000-000000000002') = 0,
+                  'founder cannot read another tenant''s order lines');
+select pg_temp.ok((select net_revenue from private.mis_product_coverage('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
+                  'product coverage starts from the MIS net revenue');
+select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_products('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select net_by_product from private.mis_product_coverage('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'sales by product add up to the part of net revenue split by product');
+-- One row per order (20261224000200)
+select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_orders('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where kept)
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
+                  'the kept orders in the orders table add up to the MIS net revenue');
+-- Order extras (20261224000300)
+select pg_temp.ok((select count(*) from public.order_extras where workspace_id = 'b0000000-0000-4000-8000-000000000002')
+                  + (select count(*) from public.order_taxes where workspace_id = 'b0000000-0000-4000-8000-000000000002')
+                  + (select count(*) from public.order_refunds where workspace_id = 'b0000000-0000-4000-8000-000000000002') = 0,
+                  'founder cannot read another tenant''s order extras, taxes or refunds');
+select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_payment_modes('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
+                  'COD and prepaid net revenue add up to the MIS net revenue');
+select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_customers('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
+                  'new and returning customers add up to the MIS net revenue');
+select pg_temp.ok((select value from private.acc_gst('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'collected_total')
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'gst_collected'),
+                  'GST collected in Accounting is the MIS GST collected');
+select pg_temp.ok((select count(*) from private.mis_order_rows('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select count(*) from private.mis_orders('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'the orders table v2 has the same rows as v1');
+select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_regions('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
+                  'net revenue by state adds up to the MIS net revenue');
+do $$ begin
+  perform public.connector_ingest_extras(gen_random_uuid(), '[]');
+  raise exception 'FAIL: a signed-in user can call connector_ingest_extras';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform public.connector_ingest_lines(gen_random_uuid(), '[]');
+  raise exception 'FAIL: a signed-in user can write order lines';
+exception when insufficient_privilege then null;
+end $$;
 
 -- ---------------------------------------------------------------- employee: ops
 select pg_temp.login('a0000000-0000-4000-8000-000000000102');
@@ -89,6 +132,31 @@ end $$;
 do $$ begin
   perform * from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
   raise exception 'FAIL: ops can run the MIS without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.mis_products('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can see product margins without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.mis_orders('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can see order margins without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.mis_payment_modes('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can see COD vs prepaid revenue without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.acc_gst('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can see GST without finance access';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform * from private.mis_regions('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: ops can see revenue by state without finance access';
 exception when insufficient_privilege then null;
 end $$;
 do $$

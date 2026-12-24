@@ -121,3 +121,34 @@ def test_empty_vault_is_missing_credentials():
         run(fake, shopify_api, env={})
     assert e.value.code == "missing_credentials"
     assert [c[0] for c in fake.calls] == ["connector_credentials"]
+
+
+def test_an_ip_allowlist_refusal_does_not_ask_the_founder_to_reconnect():
+    """Shopify's app IP allowlist answers 403 too, but the token is fine: only our side can fix it."""
+    fake = FakePostgrest(oauth_source())
+    fake.vault = stored()
+    blocked = {"errors": "[API] This app's IP restrictions don't allow requests from 192.0.2.1."}
+    result, _ = run(fake, lambda r: httpx.Response(403, json=blocked), env=APP_ENV,
+                    since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "failed" and result.error_code == "ip_blocked"
+    assert "connector_needs_reauth" not in [c[0] for c in fake.calls]
+
+
+def test_a_revoked_token_still_asks_the_founder_to_reconnect():
+    """A plain 403 (app uninstalled, access revoked) is still a reconnect."""
+    fake = FakePostgrest(oauth_source())
+    fake.vault = stored()
+    result, _ = run(fake, lambda r: httpx.Response(403, json={"errors": "Forbidden"}), env=APP_ENV,
+                    since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "failed" and result.error_code == "reauth_required"
+    assert "connector_needs_reauth" in [c[0] for c in fake.calls]
+
+
+def test_sync_ipv4_only_binds_requests_to_ipv4(monkeypatch):
+    from app.sync.run import http_client
+    monkeypatch.setenv("SYNC_IPV4_ONLY", "1")
+    with http_client() as c:
+        assert c._transport._pool._local_address == "0.0.0.0"
+    monkeypatch.delenv("SYNC_IPV4_ONLY")
+    with http_client() as c:
+        assert c._transport._pool._local_address is None

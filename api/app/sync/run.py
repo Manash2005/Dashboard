@@ -41,6 +41,7 @@ CHUNK = 500
 APP_ENV = ("SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET")
 DB_RETRY = frozenset({429, 502, 503, 504})
 ALREADY_RUNNING = "db_55006"
+MISSING_FUNCTION = "db_PGRST202"   # PostgREST: no such function (a migration not applied yet)
 _VAULT_REF = re.compile(r"^vault:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
@@ -165,7 +166,9 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
         records = connector.parse_csv(csv_text, ctx) if csv_text is not None else connector.fetch(ctx)
         batch = connector.normalize(records, ctx)
         return Result(None, "dry_run", {"raw": len(batch.raw), "orders": len(batch.orders),
-                                        "shipments": len(batch.shipments), "transactions": len(batch.transactions)})
+                                        "shipments": len(batch.shipments), "transactions": len(batch.transactions),
+                                        "order_lines": sum(len(o["lines"]) for o in batch.order_lines),
+                                        "order_extras": len(batch.order_extras), **ctx.notes})
 
     run_id = db.rpc("connector_start_run", {"p_source_id": src["id"]})
     totals: dict[str, int] = {}
@@ -176,6 +179,32 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
         for part in batch.chunks(CHUNK):
             counts = db.rpc("connector_ingest", {"p_run_id": run_id, "p_batch": part.to_json()}) or {}
             written += 1
+            for k, v in counts.items():
+                totals[k] = totals.get(k, 0) + int(v)
+        for k, v in ctx.notes.items():
+            totals[k] = totals.get(k, 0) + int(v)
+        # products on each order, once every order of the run is saved
+        for i in range(0, len(batch.order_lines), CHUNK // 5):
+            try:
+                counts = db.rpc("connector_ingest_lines",
+                                {"p_run_id": run_id, "p_orders": batch.order_lines[i : i + CHUNK // 5]}) or {}
+            except ConnectorError as e:
+                if e.code != MISSING_FUNCTION:
+                    raise
+                totals["lines_not_saved"] = sum(len(o["lines"]) for o in batch.order_lines)
+                break  # the database does not have order_lines yet: the orders still count
+            for k, v in counts.items():
+                totals[k] = totals.get(k, 0) + int(v)
+        # discount codes, ad source, GST by type and refunds, likewise after the orders
+        for i in range(0, len(batch.order_extras), CHUNK // 5):
+            try:
+                counts = db.rpc("connector_ingest_extras",
+                                {"p_run_id": run_id, "p_orders": batch.order_extras[i : i + CHUNK // 5]}) or {}
+            except ConnectorError as e:
+                if e.code != MISSING_FUNCTION:
+                    raise
+                totals["extras_not_saved"] = len(batch.order_extras)
+                break  # the database does not have order_extras yet: the orders still count
             for k, v in counts.items():
                 totals[k] = totals.get(k, 0) + int(v)
     except ConnectorError as e:
@@ -189,6 +218,14 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
         raise
     db.rpc("connector_finish_run", {"p_run_id": run_id, "p_status": "success"})
     return Result(run_id, "success", totals)
+
+
+def http_client() -> httpx.Client:
+    """The worker's HTTP client. SYNC_IPV4_ONLY=1 makes every request leave over IPv4, for a host
+    whose IPv4 address is on Shopify's IP allowlist but whose IPv6 address changes (home broadband)."""
+    ipv4_only = os.environ.get("SYNC_IPV4_ONLY", "").strip().lower() in ("1", "true", "yes")
+    transport = httpx.HTTPTransport(local_address="0.0.0.0") if ipv4_only else None
+    return httpx.Client(timeout=60, transport=transport)
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -218,8 +255,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     load_dotenv()
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         print("set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
         return 2
@@ -227,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.csv:
         with open(args.csv, encoding="utf-8-sig") as f:
             csv_text = f.read()
-    with httpx.Client(timeout=60) as http:
+    with http_client() as http:
         db = Supabase(url, key, http)
         try:
             result = sync(db, http, args.source, since=args.since, until=args.until, csv_text=csv_text,

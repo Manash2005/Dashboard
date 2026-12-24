@@ -34,7 +34,7 @@ from typing import Any
 import httpx
 
 from app.connectors import ConnectorError
-from app.sync.run import ALREADY_RUNNING, Result, Supabase, is_vault_ref, load_dotenv, sync
+from app.sync.run import ALREADY_RUNNING, Result, Supabase, http_client, is_vault_ref, load_dotenv, sync
 
 POLL_SECONDS = 30
 WORKERS = 3
@@ -178,12 +178,12 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     load_dotenv()
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         print("set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY", file=sys.stderr)
         return 2
-    with httpx.Client(timeout=60) as http:
+    with http_client() as http:
         scheduler = Scheduler(Supabase(url, key, http), http, dict(os.environ), workers=args.workers)
         try:
             if args.once:

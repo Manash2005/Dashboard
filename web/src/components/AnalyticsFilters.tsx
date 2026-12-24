@@ -8,7 +8,8 @@ import {
   type Channel, type Compare, type Filters,
 } from "@/lib/period";
 
-const pillSelect = "field cursor-pointer rounded-full bg-surface pr-9 shadow-card";
+// On phones each filter takes the full width, one under the other, so no label is cut off.
+const pillSelect = "field w-full min-w-0 cursor-pointer rounded-full bg-surface pr-9 shadow-card sm:w-auto";
 
 export function AnalyticsFilters({ value, onChange }: { value: Filters; onChange: (f: Filters) => void }) {
   const [customOpen, setCustomOpen] = useState(value.period === "custom");
@@ -38,7 +39,7 @@ export function AnalyticsFilters({ value, onChange }: { value: Filters; onChange
   };
 
   return (
-    <div role="group" aria-label="Filters" className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+    <div role="group" aria-label="Filters" className="grid w-full grid-cols-1 items-center gap-2.5 sm:flex sm:w-auto sm:flex-wrap">
       <select aria-label="Period" className={pillSelect} value={shown} onChange={(e) => pickPeriod(e.target.value)}>
         <optgroup label="Month">
           {options.filter((o) => /^\d{4}-\d{2}$/.test(o.id)).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}

@@ -308,6 +308,37 @@ Mapping template definition (jsonb):
   category without breaking a metric.
 - `orders` carry `customer_key` (a hash, never raw PII), `is_first_order`
   and `attributed_channel` for CAC and ROAS.
+- `order_lines` (migration 20261224000100): the products on each order, one row
+  per Shopify line item as ordered (`quantity` includes units refunded later,
+  the same basis as `orders.cogs_minor`). Per line: `gross_minor` (unit price ×
+  quantity, plus the line's GST when prices exclude tax), `discount_minor` (every
+  discount allocated to the line: line, code and order-level), `tax_minor`,
+  `net_minor` = gross − discount − tax, and `unit_cost_minor` (Shopify cost per
+  item, kept as first read like `orders.cogs_minor`; `app.recompute_cogs = 'on'`
+  lets an admin fix rewrite it). `product_key` is the Shopify Product id, or
+  `custom:<title>` for a custom item. Read with `sales.read`; only the worker
+  writes, through `public.connector_ingest_lines(run, orders)` after
+  `connector_ingest` has saved the run's orders. It replaces the lines of the
+  orders it is given and touches no other order, so an older worker, a CSV
+  import or a payload without line details never removes lines. An order with
+  more line items than one query reads gets no lines, never a partial set.
+  Orders synced before this migration have no lines until they are synced again.
+- `order_extras` (one row per order: `discount_codes text[]`, `ad_source`,
+  `ad_medium`, `ad_campaign`), `order_taxes` (GST per order by `tax_type`
+  CGST/SGST/IGST/UTGST/CESS/OTHER and `rate`, `amount_minor`; their sum is
+  `orders.tax_minor`) and `order_refunds` (`refund_key`, `refunded_at`,
+  `amount_minor`, which can include shipping and GST, `quantity`) come from a
+  second optional Shopify query per batch of orders (read_orders). The ad source is
+  the checkout's `utm_source/utm_medium/utm_campaign` attributes, else Razorpay's
+  `rzp_3p_utm`; no other checkout attribute is stored (Magic Checkout also writes the
+  buyer's IP, device and consent flags there). Read with `sales.read`; only the worker
+  writes, through `public.connector_ingest_extras(run, orders)`, which, like the lines,
+  replaces the taxes and refunds of the orders it is given and touches no other.
+  `order_extras.ship_country`, `ship_state` (Shopify province code) and `ship_pincode`
+  (20261224000400) come from a third optional query: only these three address fields,
+  never name, street, phone or email. A payload without a `region` key keeps the stored
+  region. A GraphQL `ACCESS_DENIED` (a field the app may not read) is `access_denied`,
+  not a revoked login, and an optional query skips it.
 - `shipments.cod_remitted_at` drives `cod_pending`.
 - `payment_methods.masked_ref` stores at most the last 4 digits.
 
@@ -500,6 +531,21 @@ each one requires.
 | `mis_events` | finance.read | Offline events spend per `event_name` |
 | `money_out` | finance.read | Stock purchases, assets and money movements paid in the period |
 | `stock_monthly` | finance.read | Paid Stock purchase lines per month (cash basis, like `money_out`), for the Accounting chart |
+| `mis_products` | finance.read (+ sales.read) | Per product, kept orders in the period: units, net revenue, cost of goods (unit cost × quantity), gross profit and margin; cost, profit and margin are null when any unit has no Shopify cost |
+| `mis_product_coverage` | finance.read (+ sales.read) | Kept orders, orders with product lines, MIS net revenue, the part split by product, `net_without_lines` (kept orders with no product details) and `order_level` (on orders with lines: order net less its products', e.g. GST or discounts on shipping; can be negative). net_revenue = net_by_product + net_without_lines + order_level |
+| `mis_payment_modes` | finance.read + sales.read | Per payment mode (cod, prepaid, unknown): orders placed, kept, cancelled, RTO/returned, shipped, net revenue of kept orders, cancel rate (cancelled ÷ placed) and RTO rate (RTO and returned ÷ shipped), as in the MIS |
+| `mis_couriers` | finance.read + sales.read + logistics.read | Per courier, shipments of the period's orders: delivered, RTO, in transit, RTO rate = RTO ÷ (delivered + RTO), freight with RTO charges |
+| `mis_customers` | finance.read + sales.read | Kept orders by new (first order), returning or unknown customer: orders, customers, net revenue, AOV |
+| `mis_shipping` | finance.read + sales.read + logistics.read | Shipping charged to customers on kept orders (not in net revenue) against the MIS `sell_shipping` cost; recovered = charged ÷ cost |
+| `mis_product_returns` | finance.read + sales.read | Per product, units on all the period's orders: shipped, returned (RTO or returned), cancelled; return rate = returned ÷ shipped |
+| `mis_refunds` | finance.read + sales.read | Refunds on the period's orders: `partial` (kept orders, not taken off net revenue) and `returned_cancelled` (already off as whole orders) |
+| `mis_discount_codes` | finance.read + sales.read | Per code on kept orders: orders, discount and net revenue; an order with several codes is split evenly |
+| `mis_ad_sources` | finance.read + sales.read | Orders placed and kept, and net revenue of kept orders, per ad source and medium (checkout utm, else `attributed_channel`, else unknown) |
+| `acc_gst` | finance.read + sales.read | GST collected on kept orders by type and rate, `not_split` (kept orders without tax details), `collected_total` (= MIS GST collected), `gst_paid` (paid GST paid lines by the date paid, as in money_out) and `payable_estimate` = collected − paid |
+| `mis_regions` | finance.read + sales.read | Per shipping state (unknown = no region): placed, kept, cancelled, RTO/returned, shipped, RTO rate and net revenue of kept orders |
+| `mis_pincodes` | finance.read + sales.read | Pincodes with RTO or returned orders in the period: shipped, RTO/returned, RTO rate; most first, at most 100 |
+| `mis_orders` v2 | finance.read + sales.read | The v1 columns plus customer (new/returning), couriers, discount codes, ad source, refunded and shipping charged (`private.mis_order_rows`) |
+| `mis_orders` | finance.read + sales.read | One row per order placed in the period (IST date), newest first, at most 2,000: order name, date, channel, status, payment mode, `kept` (counts in the MIS: not cancelled, RTO or returned), its products ("title × qty", one entry per product), units, net (gross − discount − GST), cost of goods (null with no Shopify cost), and for kept orders with a cost: gross profit and margin. The kept rows' net adds up to the MIS net revenue |
 
 ## 9. Environments and test data
 

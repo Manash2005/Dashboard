@@ -137,6 +137,64 @@ function MoneyOut({ data }: { data: AccountingData }) {
   );
 }
 
+/** GST collected on kept orders by type, GST paid on purchases (input credit) and the payable estimate. */
+function Gst({ data }: { data: AccountingData }) {
+  if (data.gst.error) return <Failed title="GST" error={data.gst.error} />;
+  const rows = data.gst.data ?? [];
+  const one = (k: string) => rows.find((r) => r.key === k);
+  const types = rows.filter((r) => r.key === "collected");
+  const total = one("collected_total"), notSplit = one("not_split"), paid = one("gst_paid"), payable = one("payable_estimate");
+  const rate = (r: number | null) => (r == null ? "" : `${(r * 100).toLocaleString("en-IN", { maximumFractionDigits: 3 })}%`);
+  const tableView = (
+    <table className="mt-4 w-full text-sm tabular-nums">
+      <thead><tr className="text-left text-fg3">
+        <th className="py-2 pr-3 font-medium">Line</th><th className="py-2 pr-3 text-right font-medium">Orders</th><th className="py-2 text-right font-medium">Amount</th>
+      </tr></thead>
+      <tbody>
+        {types.map((r) => (
+          <tr key={`${r.tax_type}-${r.rate}`} className="border-t border-line">
+            <td className="py-2 pr-3">{r.tax_type} <span className="text-xs text-fg3">at {rate(r.rate)} (as Shopify lists it)</span></td>
+            <td className="py-2 pr-3 text-right">{r.n.toLocaleString("en-IN")}</td><td className="py-2 text-right whitespace-nowrap">{moneyExact(r.value)}</td>
+          </tr>
+        ))}
+        {notSplit && notSplit.value !== 0 && (
+          <tr className="border-t border-line text-fg2"><td className="py-2 pr-3">Not split by type (orders not synced since)</td>
+            <td className="py-2 pr-3 text-right">{notSplit.n.toLocaleString("en-IN")}</td><td className="py-2 text-right">{moneyExact(notSplit.value)}</td></tr>
+        )}
+        <tr className="border-t border-line font-semibold"><td className="py-2 pr-3">GST collected</td>
+          <td className="py-2 pr-3 text-right">{(total?.n ?? 0).toLocaleString("en-IN")}</td><td className="py-2 text-right">{moneyExact(total?.value ?? 0)}</td></tr>
+        <tr className="border-t border-line"><td className="py-2 pr-3">GST paid on purchases (credit)</td>
+          <td className="py-2 pr-3 text-right whitespace-nowrap">{(paid?.n ?? 0).toLocaleString("en-IN")} {paid?.n === 1 ? "entry" : "entries"}</td><td className="py-2 text-right whitespace-nowrap">−{moneyExact(paid?.value ?? 0)}</td></tr>
+        <tr className="border-t border-line font-semibold"><td className="py-2 pr-3">GST payable (estimate)</td>
+          <td /><td className={`py-2 text-right ${(payable?.value ?? 0) < 0 ? "text-gain" : ""}`}>{moneyExact(payable?.value ?? 0)}</td></tr>
+      </tbody>
+    </table>
+  );
+  return (
+    <ChartCard title="GST" sub={`On orders placed in ${rangeLabel(data.range)} · all channels`} tableView={tableView}>
+      {!total || total.value === 0 ? <Empty>No GST collected on orders in {rangeLabel(data.range)}.</Empty> : (
+        <>
+          <HBars format={moneyShort}
+            rows={[...types.map((r) => ({ id: `${r.tax_type}-${r.rate}`, label: r.tax_type ?? "GST", value: r.value,
+                note: `${r.n.toLocaleString("en-IN")} order${r.n === 1 ? "" : "s"}` })),
+              ...(notSplit && notSplit.value !== 0 ? [{ id: "not_split", label: "Not split by type", value: notSplit.value,
+                note: "Orders synced before GST types were read" }] : [])]} />
+          <dl className="mt-4 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1.5 border-t border-line pt-3 text-sm tabular-nums">
+            <dt>GST collected</dt><dd className="text-right font-semibold">{moneyExact(total.value)}</dd>
+            <dt className="text-fg2">Less GST paid on purchases (credit)</dt><dd className="text-right text-fg2">−{moneyExact(paid?.value ?? 0)}</dd>
+            <dt className="font-semibold">GST payable (estimate)</dt>
+            <dd className={`text-right font-semibold ${(payable?.value ?? 0) < 0 ? "text-gain" : ""}`}>{moneyExact(payable?.value ?? 0)}</dd>
+          </dl>
+          <p className="mt-3 text-xs text-fg3">
+            An estimate, not a filing: GST on kept orders by order date, less GST paid lines by the date paid. Returns and credit notes after
+            the month, and GST on costs not entered as GST paid, are not in it.
+          </p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
 function StockSpend({ data, canWrite }: { data: AccountingData; canWrite: boolean }) {
   if (data.stockMonthly.error) return <Failed title="Spent on stock" error={data.stockMonthly.error} />;
   const months = data.stockMonthly.data ?? [];
@@ -219,6 +277,7 @@ export function AccountingView({ data, onPay, canWrite }: { data: AccountingData
       </div>
       <StockSpend data={data} canWrite={canWrite} />
       <CashFlow data={data} />
+      <Gst data={data} />
     </motion.div>
   );
 }

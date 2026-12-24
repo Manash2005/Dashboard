@@ -47,6 +47,14 @@ class FakePostgrest:
             b = args["p_batch"]
             return httpx.Response(200, json={"raw_new": len(b["raw"]), "orders_new": len(b["orders"]),
                                              "transactions_new": len(b["transactions"])})
+        if name == "connector_ingest_lines":
+            if getattr(self, "lines_missing", False):  # a database without the order_lines migration
+                return httpx.Response(404, json={"code": "PGRST202", "message": "Could not find the function"})
+            return httpx.Response(200, json={"lines_new": sum(len(o["lines"]) for o in args["p_orders"])})
+        if name == "connector_ingest_extras":
+            if getattr(self, "extras_missing", False):  # a database without the order_extras migration
+                return httpx.Response(404, json={"code": "PGRST202", "message": "Could not find the function"})
+            return httpx.Response(200, json={"extras_new": len(args["p_orders"])})
         if name == "connector_finish_run":
             return httpx.Response(204)
         if name == "connector_credentials":
@@ -66,8 +74,76 @@ def source(kind: str, **kw: Any) -> dict[str, Any]:
     return s
 
 
+def _m(amount: str) -> dict[str, Any]:
+    return {"shopMoney": {"amount": amount, "currencyCode": "INR"}}
+
+
+# Line details for the fixture orders. #1001 (prices include GST): 2 x 500 + 1 x 180 = 1,180
+# before a 100 discount spread over both lines, GST 164.75 in all; a removed line (quantity 0).
+# #1002 (prices exclude GST): one custom item of 500 plus 90 GST.
+ORDER_LINES = {
+    "gid://shopify/Order/5001": {"pageInfo": {"hasNextPage": False}, "nodes": [
+        {"id": "gid://shopify/LineItem/11", "title": "Rudraksha mala", "variantTitle": "5 mukhi", "sku": "RM-5",
+         "quantity": 2, "variant": {"id": "gid://shopify/ProductVariant/1"}, "originalUnitPriceSet": _m("500.00"),
+         "discountAllocations": [{"allocatedAmountSet": _m("80.00")}], "taxLines": [{"priceSet": _m("140.34")}]},
+        {"id": "gid://shopify/LineItem/12", "title": "Incense", "variantTitle": None, "sku": "",
+         "quantity": 1, "variant": {"id": "gid://shopify/ProductVariant/2"}, "originalUnitPriceSet": _m("180.00"),
+         "discountAllocations": [{"allocatedAmountSet": _m("20.00")}], "taxLines": [{"priceSet": _m("24.41")}]},
+        {"id": "gid://shopify/LineItem/13", "title": "Removed", "variantTitle": None, "sku": None,
+         "quantity": 0, "variant": {"id": "gid://shopify/ProductVariant/9"}, "originalUnitPriceSet": _m("50.00"),
+         "discountAllocations": [], "taxLines": []}]},
+    "gid://shopify/Order/5002": {"pageInfo": {"hasNextPage": False}, "nodes": [
+        {"id": "gid://shopify/LineItem/21", "title": "Custom reading", "variantTitle": None, "sku": None,
+         "quantity": 1, "variant": None, "originalUnitPriceSet": _m("500.00"),
+         "discountAllocations": [], "taxLines": [{"priceSet": _m("90.00")}]}]},
+}
+
+
+def order_lines_nodes(ids: list[str]) -> list[dict[str, Any]]:
+    return [{"id": i, "lineItems": ORDER_LINES.get(i, {"pageInfo": {"hasNextPage": False}, "nodes": []})} for i in ids]
+
+
+# Order details. #1001: a code, utm attributes (plus the buyer's IP, which must never be kept),
+# IGST and a partial refund of 1 unit. #1002: Razorpay's rzp_3p_utm only, CGST + SGST.
+ORDER_EXTRAS = {
+    "gid://shopify/Order/5001": {
+        "discountCodes": ["NAMASTE", "NAMASTE"],
+        "customAttributes": [{"key": "utm_source", "value": "Google"}, {"key": "utm_medium", "value": "Organic"},
+                             {"key": "utm_campaign", "value": "Diwali"}, {"key": "Device_details_IP", "value": "203.0.113.9"},
+                             {"key": "SMS_consent", "value": "true"}],
+        "taxLines": [{"title": "IGST", "rate": 0.03, "priceSet": _m("164.75")}],
+        "refunds": [{"id": "gid://shopify/Refund/1", "createdAt": "2026-11-09T10:00:00Z", "totalRefundedSet": _m("100.00"),
+                     "refundLineItems": {"nodes": [{"quantity": 1}]}}]},
+    "gid://shopify/Order/5002": {
+        "discountCodes": [],
+        "customAttributes": [{"key": "rzp_3p_utm", "value": "utm_source:(direct)||utm_medium:(none)"}],
+        "taxLines": [{"title": "CGST", "rate": 0.025, "priceSet": _m("45.00")}, {"title": "SGST", "rate": 0.025, "priceSet": _m("45.00")}],
+        "refunds": []},
+}
+
+
+ORDER_REGIONS = {
+    "gid://shopify/Order/5001": {"countryCodeV2": "IN", "provinceCode": "MH", "zip": "411 001"},
+    "gid://shopify/Order/5002": None,  # no shipping address (pickup)
+}
+
+
+def order_region_nodes(ids: list[str]) -> list[dict[str, Any]]:
+    return [{"id": i, "shippingAddress": ORDER_REGIONS[i]} if i in ORDER_REGIONS else {"id": i} for i in ids]
+
+
+def order_extras_nodes(ids: list[str]) -> list[dict[str, Any]]:
+    return [{"id": i, **ORDER_EXTRAS[i]} if i in ORDER_EXTRAS else {"id": i} for i in ids]
+
+
 def shopify_api(req: httpx.Request) -> httpx.Response:
     body = json.loads(req.content)
+    if "OrderLines" in body["query"]:
+        return httpx.Response(200, json={"data": {"nodes": order_lines_nodes(body["variables"]["ids"])}})
+    if "OrderExtras" in body["query"]:
+        return httpx.Response(200, json={"data": {"nodes": order_extras_nodes(body["variables"]["ids"])}})
+    if "OrderRegion" in body["query"]:
+        return httpx.Response(200, json={"data": {"nodes": order_region_nodes(body["variables"]["ids"])}})
     if "VariantCosts" in body["query"]:
         return httpx.Response(200, json={"data": {"nodes": [
             {"id": i, "inventoryItem": {"unitCost": {"amount": "10.00", "currencyCode": "INR"}}} for i in body["variables"]["ids"]]}})
@@ -86,9 +162,29 @@ def test_shopify_sync_end_to_end():
     fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
     result, api = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
     assert result.status == "success" and result.run_id == "run-1"
-    assert result.stats == {"raw_new": 6, "orders_new": 3, "transactions_new": 0}
+    assert result.stats == {"raw_new": 6, "orders_new": 3, "transactions_new": 0, "lines_new": 3, "extras_new": 2}
     names = [c[0] for c in fake.calls]
-    assert names == ["connector_start_run", "connector_ingest", "connector_finish_run"]
+    assert names == ["connector_start_run", "connector_ingest", "connector_ingest_lines", "connector_ingest_extras",
+                     "connector_finish_run"]
+    extras = {o["order_external_id"]: o for o in fake.calls[3][1]["p_orders"]}
+    assert extras["#1001"] == {
+        "order_external_id": "#1001", "discount_codes": ["NAMASTE"], "ad_source": "google", "ad_medium": "organic",
+        "ad_campaign": "Diwali", "region": {"country": "IN", "state": "MH", "pincode": "411001"},
+        "taxes": [{"tax_type": "IGST", "rate": 0.03, "amount_minor": 16475}],
+        "refunds": [{"refund_key": "gid://shopify/Refund/1", "refunded_at": "2026-11-09T10:00:00Z", "amount_minor": 10000, "quantity": 1}]}
+    assert extras["#1002"]["ad_source"] == "direct" and extras["#1002"]["ad_medium"] is None
+    assert extras["#1002"]["region"] == {"country": None, "state": None, "pincode": None}, "no address: region cleared"
+    assert sum(t["amount_minor"] for t in extras["#1002"]["taxes"]) == 9000 and len(extras["#1002"]["taxes"]) == 2
+    lines = fake.calls[2][1]["p_orders"]
+    assert [o["order_external_id"] for o in lines] == ["#1001", "#1002"], "orders without line details send none"
+    # the order's raw payload carries the line details it was built from
+    raw = {r["external_id"]: r["payload"] for r in fake.calls[1][1]["p_batch"]["raw"]}
+    assert raw["gid://shopify/Order/5001"]["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["amount"] == "500.00"
+    # only the ad fields of the checkout attributes are kept: never the buyer's IP or consent flags
+    assert raw["gid://shopify/Order/5001"]["orderExtras"]["adAttributes"] == [
+        {"key": "utm_source", "value": "Google"}, {"key": "utm_medium", "value": "Organic"}, {"key": "utm_campaign", "value": "Diwali"}]
+    assert "203.0.113.9" not in json.dumps(fake.calls) and "SMS_consent" not in json.dumps(fake.calls)
+    assert raw["gid://shopify/Order/5001"]["orderRegion"] == {"countryCodeV2": "IN", "provinceCode": "MH", "zip": "411 001"}
     assert fake.calls[-1][1] == {"p_run_id": "run-1", "p_status": "success"}
     batch = fake.calls[1][1]["p_batch"]
     assert [o["external_id"] for o in batch["orders"]] == ["#1001", "#1002", "#1003"]
@@ -173,3 +269,44 @@ def test_dry_run_writes_nothing():
     fake = FakePostgrest(source("shopify", config={"shop": "s.myshopify.com"}))
     result, _ = run(fake, shopify_api, dry_run=True)
     assert result.status == "dry_run" and result.stats["orders"] == 3 and fake.calls == []
+
+
+def test_a_database_without_order_lines_still_saves_the_orders():
+    """Code deployed before the migration: the run succeeds and says the lines were not saved."""
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    fake.lines_missing = True
+    result, _ = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["orders_new"] == 3 and result.stats["lines_not_saved"] == 3
+    assert fake.calls[-1][1] == {"p_run_id": "run-1", "p_status": "success"}
+
+
+def test_a_database_without_order_extras_still_saves_the_orders_and_lines():
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    fake.extras_missing = True
+    result, _ = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["lines_new"] == 3 and result.stats["extras_not_saved"] == 2
+    assert fake.calls[-1][1] == {"p_run_id": "run-1", "p_status": "success"}
+
+
+def test_a_refused_address_keeps_the_other_details_and_sends_no_region():
+    def api(req):
+        if "OrderRegion" in json.loads(req.content)["query"]:
+            return httpx.Response(200, json={"errors": [{"message": "Access denied for shippingAddress field",
+                                                         "extensions": {"code": "ACCESS_DENIED"}}]})
+        return shopify_api(req)
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    result, _ = run(fake, api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    extras = next(c[1]["p_orders"] for c in fake.calls if c[0] == "connector_ingest_extras")
+    assert result.status == "success" and result.stats["region_unavailable"] == 4
+    assert all("region" not in o for o in extras), "no region key: the stored region is kept"
+
+
+def test_orders_still_sync_when_shopify_refuses_the_order_extras():
+    def api(req):
+        if "OrderExtras" in json.loads(req.content)["query"]:
+            return httpx.Response(200, json={"errors": [{"message": "refused", "extensions": {"code": "undefinedField"}}]})
+        return shopify_api(req)
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    result, _ = run(fake, api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["lines_new"] == 3 and result.stats["extras_unavailable"] == 4
+    assert "connector_ingest_extras" not in [c[0] for c in fake.calls]

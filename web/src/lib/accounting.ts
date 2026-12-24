@@ -11,6 +11,8 @@ export type ToPay = {
   categories: { name: string } | null; vendors: { name: string } | null;
 };
 export type MoneyOutRow = { line: string; money_out: number; money_in: number; n: number };
+/** acc_gst rows. key: collected (one per GST type and rate), not_split, collected_total, gst_paid, payable_estimate. */
+export type GstRow = { sort: number; key: string; tax_type: string | null; rate: number | null; value: number; n: number };
 export type MonthValue = { month: string; value: number; n: number };
 export type CashMonth = { month: string; cash_in: number; cash_out: number; value: number };
 export type PurchaseRow = {
@@ -30,6 +32,7 @@ export type AccountingData = {
   stockMonthly: Settled<MonthValue[]>;
   purchases: Settled<PurchaseRow[]>;
   cash: Settled<CashMonth[]>;
+  gst: Settled<GstRow[]>;
 };
 
 async function run<T>(ws: string, key: string, r: Range): Promise<T[]> {
@@ -44,7 +47,7 @@ async function settle<T>(p: Promise<T>): Promise<Settled<T>> {
 export async function loadAccounting(ws: string, range: Range): Promise<AccountingData> {
   const db = supabase();
   const trend = trendRange(range);
-  const [expenses, lineTotals, moneyOut, toPay, stockMonthly, purchases, cash] = await Promise.all([
+  const [expenses, lineTotals, moneyOut, toPay, stockMonthly, purchases, cash, gst] = await Promise.all([
     settle(run<BreakdownRow>(ws, "mis_breakdown", range).then((rows) => rows.map((r) => ({ ...r, value: Number(r.value), n: Number(r.n) })))),
     settle(run<{ line: string; value: unknown; n: unknown }>(ws, "mis_line_totals", range)
       .then((rows) => rows.map((r) => ({ line: r.line, value: Number(r.value), n: Number(r.n) })))),
@@ -74,6 +77,10 @@ export async function loadAccounting(ws: string, range: Range): Promise<Accounti
     settle(run<Record<string, unknown>>(ws, "cash_monthly", trend).then((rows) => rows.map((r) => ({
       month: String(r.month), cash_in: Number(r.cash_in), cash_out: Number(r.cash_out), value: Number(r.value),
     })))),
+    settle(run<Record<string, unknown>>(ws, "acc_gst", range).then((rows) => rows.map((r) => ({
+      sort: Number(r.sort), key: String(r.key), tax_type: r.tax_type == null ? null : String(r.tax_type),
+      rate: r.rate == null ? null : Number(r.rate), value: Number(r.value), n: Number(r.n),
+    })))),
   ]);
-  return { range, trend, expenses, lineTotals, moneyOut, toPay, stockMonthly, purchases, cash };
+  return { range, trend, expenses, lineTotals, moneyOut, toPay, stockMonthly, purchases, cash, gst };
 }
