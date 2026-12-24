@@ -1,4 +1,4 @@
-import { BookOpenCheck, ChartNoAxesColumn, LayoutDashboard, Plug, ReceiptText, type LucideIcon } from "lucide-react";
+import { BookOpenCheck, ChartNoAxesColumn, LayoutDashboard, Plug, ReceiptText, ShoppingBag, type LucideIcon } from "lucide-react";
 
 export type NavItem = {
   href: string;
@@ -18,7 +18,8 @@ export const NAV_GROUPS: { id: string; label: string; items: NavItem[] }[] = [
     items: [
       { href: "/dashboard", label: "Dashboard", short: "Home", icon: LayoutDashboard, anyOf: ["dashboards.read"] },
       { href: "/mis", label: "MIS", icon: ChartNoAxesColumn, anyOf: ["dashboards.read"] },
-      { href: "/accounting", label: "Accounting", short: "Accounts", icon: BookOpenCheck, anyOf: ["finance.read"] },
+      { href: "/orders", label: "Orders", icon: ShoppingBag, anyOf: ["sales.read"] },
+      { href: "/accounting", label: "Accounting", short: "Books", icon: BookOpenCheck, anyOf: ["finance.read"] },
       { href: "/transactions", label: "Transactions", short: "Ledger", icon: ReceiptText, anyOf: ["finance.read"] },
       { href: "/connections", label: "Connections", short: "Sources", icon: Plug, anyOf: ["sources.read"] },
     ],

@@ -149,7 +149,7 @@ function TabBar({ groups, active, onSignOut }: {
 }) {
   const items = groups.flatMap((g) => g.items);
   const cell = (on: boolean) =>
-    `relative flex h-14 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-full text-[10.5px] font-semibold leading-none transition-colors sm:text-[12.5px] ${on ? "text-primary-fg" : "text-fg2 hover:text-fg1"}`;
+    `relative flex h-14 w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-full text-[10px] font-semibold leading-none tracking-[-0.02em] min-[400px]:text-[10.5px] min-[400px]:tracking-normal transition-colors sm:text-[12.5px] ${on ? "text-primary-fg" : "text-fg2 hover:text-fg1"}`;
 
   return (
     <nav aria-label="Primary" className="fixed inset-x-0 bottom-3 z-40 flex justify-center px-4 pb-[env(safe-area-inset-bottom)] lg:hidden">

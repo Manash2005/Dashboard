@@ -11,7 +11,8 @@ import {
 // On phones each filter takes the full width, one under the other, so no label is cut off.
 const pillSelect = "field w-full min-w-0 cursor-pointer rounded-full bg-surface pr-9 shadow-card sm:w-auto";
 
-export function AnalyticsFilters({ value, onChange }: { value: Filters; onChange: (f: Filters) => void }) {
+/** compare={false} hides the comparison select, for pages that show one period only. */
+export function AnalyticsFilters({ value, onChange, compare = true }: { value: Filters; onChange: (f: Filters) => void; compare?: boolean }) {
   const [customOpen, setCustomOpen] = useState(value.period === "custom");
   const current = resolveRange(value);
   const [from, setFrom] = useState(value.from ?? current.from);
@@ -59,10 +60,12 @@ export function AnalyticsFilters({ value, onChange }: { value: Filters; onChange
           <button type="submit" className="btn-primary btn-sm">Apply</button>
         </form>
       )}
-      <select aria-label="Compare with" className={pillSelect} value={value.compare}
-        onChange={(e) => onChange({ ...value, compare: e.target.value as Compare })}>
-        {COMPARES.map((c) => <option key={c.id} value={c.id}>{c.id === "none" ? c.label : `vs ${c.label.toLowerCase()}`}</option>)}
-      </select>
+      {compare && (
+        <select aria-label="Compare with" className={pillSelect} value={value.compare}
+          onChange={(e) => onChange({ ...value, compare: e.target.value as Compare })}>
+          {COMPARES.map((c) => <option key={c.id} value={c.id}>{c.id === "none" ? c.label : `vs ${c.label.toLowerCase()}`}</option>)}
+        </select>
+      )}
       <select aria-label="Sales channel" className={pillSelect} value={value.channel}
         onChange={(e) => onChange({ ...value, channel: e.target.value as Channel })}>
         {CHANNELS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}

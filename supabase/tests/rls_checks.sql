@@ -102,6 +102,16 @@ select pg_temp.ok((select count(*) from private.mis_order_rows('b0000000-0000-40
 select pg_temp.ok((select coalesce(sum(net), 0) from private.mis_regions('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
                   = (select value from private.mis('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30') where key = 'net_revenue'),
                   'net revenue by state adds up to the MIS net revenue');
+select pg_temp.ok((select count(*) from private.orders_list('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select count(*) from private.mis_orders('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'the Orders page lists the same orders as the MIS orders table');
+select pg_temp.ok((select bool_and(total = subtotal - discount + shipping) from private.orders_list('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'every order total is subtotal - discount + shipping');
+do $$ begin
+  perform * from private.orders_list('b0000000-0000-4000-8000-000000000002', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: a founder can list another tenant''s orders';
+exception when insufficient_privilege then null;
+end $$;
 do $$ begin
   perform public.connector_ingest_extras(gen_random_uuid(), '[]');
   raise exception 'FAIL: a signed-in user can call connector_ingest_extras';

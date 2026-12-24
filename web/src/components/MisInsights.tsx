@@ -214,7 +214,7 @@ const STATE_NAME: Record<string, string> = {
   OR: "Odisha", OD: "Odisha", PY: "Puducherry", PB: "Punjab", RJ: "Rajasthan", SK: "Sikkim", TN: "Tamil Nadu", TS: "Telangana",
   TG: "Telangana", TR: "Tripura", UP: "Uttar Pradesh", UK: "Uttarakhand", UT: "Uttarakhand", WB: "West Bengal",
 };
-const stateName = (code: string | null) => (!code || code === "unknown" ? "No shipping region" : STATE_NAME[code] ?? code);
+export const stateName = (code: string | null) => (!code || code === "unknown" ? "No shipping region" : STATE_NAME[code] ?? code);
 
 /** Net revenue and RTO rate per shipping state; Show table adds the pincodes with returns. */
 function Regions({ data }: { data: MisData }) {
