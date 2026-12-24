@@ -8,7 +8,7 @@ import pytest
 from app.connectors import ConnectorError
 from app.connectors.shopify import ShopifyConnector, courier_key, sales_channel
 from tests.conftest import fixture
-from tests.test_sync import order_extras_nodes, order_lines_nodes, order_region_nodes
+from tests.test_sync import order_extras_nodes, order_lines_nodes, order_region_nodes, sessions_reply
 
 CONFIG = {"shop": "acme-test.myshopify.com"}
 UNIT_COSTS = {"gid://shopify/ProductVariant/1": "210.50", "gid://shopify/ProductVariant/2": "99.00",
@@ -41,6 +41,8 @@ def pages_handler(throttle_first: bool = False):
             return httpx.Response(200, json={"data": {"nodes": order_extras_nodes(body["variables"]["ids"])}})
         if "OrderRegion" in body["query"]:
             return httpx.Response(200, json={"data": {"nodes": order_region_nodes(body["variables"]["ids"])}})
+        if "StoreSessions" in body["query"]:
+            return httpx.Response(200, json=sessions_reply())
         page = "shopify_orders_page2.json" if body["variables"]["after"] == "CURSOR1" else "shopify_orders_page1.json"
         return httpx.Response(200, json=fixture(page))
     return handler
@@ -53,7 +55,8 @@ def test_fetch_pages_through_orders_and_retries_throttling(make_ctx):
     assert [r.external_id for r in records] == [f"gid://shopify/Order/{n}" for n in (5001, 5002, 5003, 5004)] + [
         f"gid://shopify/ProductVariant/{n}" for n in (1, 2, 9)]
     reqs = ctx.recorder.requests
-    assert len(reqs) == 7 and waits == [2.0], "throttled, page 1, page 2, one line, extras and region query (4 orders), one unit-cost query"
+    assert len(reqs) == 8 and waits == [2.0], \
+        "throttled, page 1, page 2, one line, extras and region query (4 orders), sessions, one unit-cost query"
     assert json.loads(reqs[3].content)["variables"]["ids"] == [f"gid://shopify/Order/{n}" for n in (5001, 5002, 5003, 5004)]
     assert str(reqs[0].url) == "https://acme-test.myshopify.com/admin/api/2026-10/graphql.json"
     assert reqs[0].headers["X-Shopify-Access-Token"] == "shpat_test"

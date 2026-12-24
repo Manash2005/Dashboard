@@ -168,7 +168,8 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
         return Result(None, "dry_run", {"raw": len(batch.raw), "orders": len(batch.orders),
                                         "shipments": len(batch.shipments), "transactions": len(batch.transactions),
                                         "order_lines": sum(len(o["lines"]) for o in batch.order_lines),
-                                        "order_extras": len(batch.order_extras), **ctx.notes})
+                                        "order_extras": len(batch.order_extras),
+                                        "session_days": len(batch.store_sessions), **ctx.notes})
 
     run_id = db.rpc("connector_start_run", {"p_source_id": src["id"]})
     totals: dict[str, int] = {}
@@ -205,6 +206,18 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
                     raise
                 totals["extras_not_saved"] = len(batch.order_extras)
                 break  # the database does not have order_extras yet: the orders still count
+            for k, v in counts.items():
+                totals[k] = totals.get(k, 0) + int(v)
+        # online store sessions per day
+        for i in range(0, len(batch.store_sessions), CHUNK):
+            try:
+                counts = db.rpc("connector_ingest_sessions",
+                                {"p_run_id": run_id, "p_days": batch.store_sessions[i : i + CHUNK]}) or {}
+            except ConnectorError as e:
+                if e.code != MISSING_FUNCTION:
+                    raise
+                totals["sessions_not_saved"] = len(batch.store_sessions)
+                break  # the database does not have store_sessions yet: the orders still count
             for k, v in counts.items():
                 totals[k] = totals.get(k, 0) + int(v)
     except ConnectorError as e:

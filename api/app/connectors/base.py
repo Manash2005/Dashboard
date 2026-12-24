@@ -53,6 +53,9 @@ class Batch:
     # discount codes, checkout ad source, GST by type and refunds per order:
     # [{"order_external_id", ...}], saved after the orders by connector_ingest_extras
     order_extras: list[dict[str, Any]] = field(default_factory=list)
+    # online store sessions per day (Shopify analytics): [{"day", "sessions", "cart_sessions",
+    # "checkout_sessions", "completed_sessions"}], saved by connector_ingest_sessions
+    store_sessions: list[dict[str, Any]] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.raw) + len(self.orders) + len(self.shipments) + len(self.transactions)
@@ -100,6 +103,7 @@ class SyncContext:
     save_secret: Callable[[str], None] | None = None            # store a rotated credential at once
     needs_reauth: Callable[[], None] | None = None              # flag that the founder must reconnect
     notes: dict[str, int] = field(default_factory=dict)         # counts the connector reports on the run
+    store_sessions: list[dict[str, Any]] = field(default_factory=list)  # read by fetch, put in the batch
 
     def hashed(self, value: str) -> str:
         """A per-workspace hash for identifiers such as customer ids (no raw PII)."""

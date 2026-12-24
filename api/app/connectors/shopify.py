@@ -47,7 +47,7 @@ import io
 import json
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .base import Batch, ConnectorError, RawRecord, SyncContext, iso, parse_when
@@ -167,6 +167,16 @@ query OrderRegion($ids: [ID!]!) {
   }
 }
 """
+# Online store sessions per day from Shopify analytics (ShopifyQL, needs read_reports). Counts
+# only. Optional: refused or unavailable, the orders still sync and the run notes it.
+SESSIONS_QUERY = """
+query StoreSessions($q: String!) {
+  shopifyqlQuery(query: $q) { tableData { columns { name } rows } parseErrors }
+}
+"""
+SESSION_COLUMNS = {"sessions": "sessions", "sessions_with_cart_additions": "cart_sessions",
+                   "sessions_that_reached_checkout": "checkout_sessions",
+                   "sessions_that_completed_checkout": "completed_sessions"}
 VARIANT_PREFIX = "gid://shopify/ProductVariant/"
 
 _META = {"fb", "ig", "meta", "an", "msg", "threads"}       # exact utm_source values; plus *facebook* / *instagram*
@@ -210,6 +220,7 @@ class ShopifyConnector:
         self._merge_lines(ctx, url, shop, out, variants)
         self._merge_extras(ctx, url, shop, out)
         self._merge_regions(ctx, url, shop, out)
+        self._sessions(ctx, url, shop)
         # unit costs, kept as their own raw records (the cost as read on this day)
         ids = list(variants)
         for i in range(0, len(ids), VARIANT_BATCH):
@@ -268,6 +279,33 @@ class ShopifyConnector:
                 "countryCodeV2": a.get("countryCodeV2"), "provinceCode": a.get("provinceCode"), "zip": a.get("zip")}
 
         self._merge_optional(ctx, url, shop, by_id, REGION_QUERY, apply, "region_unavailable")
+
+    def _sessions(self, ctx: SyncContext, url: str, shop: str) -> None:
+        """Sessions per day of the sync's range into ctx.store_sessions; any refusal is noted, not raised."""
+        q = (f"FROM sessions SHOW {', '.join(SESSION_COLUMNS)} TIMESERIES day "
+             f"SINCE {ctx.since.isoformat()} UNTIL {ctx.until.isoformat()}")
+        try:
+            data = self._graphql(ctx, url, {"query": SESSIONS_QUERY, "variables": {"q": q}}, shop)
+        except ConnectorError as e:
+            if e.code not in LINES_OPTIONAL and e.code != "throttled":
+                raise
+            ctx.notes["sessions_unavailable"] = 1
+            return
+        result = data.get("shopifyqlQuery") or {}
+        rows = (result.get("tableData") or {}).get("rows")
+        if result.get("parseErrors") or not isinstance(rows, list):
+            ctx.notes["sessions_unavailable"] = 1
+            return
+        days: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                day = date.fromisoformat(str(row.get("day"))[:10])
+                counts = {k: max(0, int(float(row.get(col) or 0))) for col, k in SESSION_COLUMNS.items()}
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if ctx.since <= day <= ctx.until:
+                days.append({"day": day.isoformat(), **counts})
+        ctx.store_sessions = days
 
     def _merge_optional(self, ctx: SyncContext, url: str, shop: str, by_id: dict[str, RawRecord], query: str,
                         apply: Any, note: str) -> None:
@@ -427,7 +465,9 @@ class ShopifyConnector:
                 extras = {"order_external_id": node["name"], **_extras(node["orderExtras"])}
                 if isinstance(node.get("orderRegion"), dict):
                     extras["region"] = _region(node["orderRegion"])
+                extras["order_source"] = (str(node.get("sourceName") or "").strip()[:100] or None)
                 batch.order_extras.append(extras)
+        batch.store_sessions = list(ctx.store_sessions)
         return batch
 
     def _order_from_api(self, rec: RawRecord, ctx: SyncContext, costs: dict[str, int]) -> dict[str, Any]:

@@ -3,8 +3,9 @@
 // More MIS cards from the order details: COD vs prepaid, couriers, new vs returning customers,
 // shipping charged vs cost, discount codes, ad sources and refunds. Every figure comes from a
 // metric in the database (see supabase/migrations/20261224000300_order_extras.sql): nothing is added up here.
-import { moneyExact, moneyShort, percent } from "@/lib/format";
-import type { MisData, Settled } from "@/lib/mis";
+import { useState } from "react";
+import { dayLabel, moneyExact, moneyShort, percent } from "@/lib/format";
+import type { ConversionDay, MisData, Settled } from "@/lib/mis";
 import { CHANNELS, rangeLabel } from "@/lib/period";
 import { Card } from "./kit";
 import { ChartCard, DataTable, HBars } from "./viz";
@@ -90,8 +91,7 @@ function Customers({ data }: { data: MisData }) {
             rows={rows.map((r) => ({ id: r.segment, label: SEGMENT_NAME[r.segment] ?? r.segment, value: r.net,
               note: `${plural(r.orders, "order")}${r.segment === "unknown" ? "" : ` · ${plural(r.customers, "customer")}`}${r.aov == null ? "" : ` · ${moneyShort(r.aov)} average order`}` }))} />
           <p className="mt-3 text-xs text-fg3">
-            New: the customer&apos;s first order in the store. Shopify gives this app the last 60 days of orders only, so a customer
-            whose earlier order is older still counts as returning, but long-term history is not here yet.
+            New: the customer&apos;s first order in the store, from the store&apos;s full order history.
           </p>
         </>
       )}
@@ -257,6 +257,88 @@ function Regions({ data }: { data: MisData }) {
   );
 }
 
+/** Sessions per day as thin columns; hovering, focusing or tapping a day shows its figures below. */
+function DayBars({ days }: { days: ConversionDay[] }) {
+  const [sel, setSel] = useState(days.length - 1);
+  const max = Math.max(1, ...days.map((d) => d.sessions));
+  const cur = days[Math.min(sel, days.length - 1)];
+  const step = Math.max(1, Math.ceil(days.length / 6));
+  return (
+    <div className="mt-5">
+      <ol className="flex h-36 items-end gap-[2px]" aria-label="Sessions per day">
+        {days.map((d, i) => (
+          <li key={d.day} className="relative flex h-full min-w-0 flex-1 items-end">
+            <button type="button" aria-pressed={i === sel}
+              aria-label={`${dayLabel(d.day)}: ${plural(d.sessions, "session")}, ${plural(d.store_orders, "order")}`}
+              onPointerEnter={() => setSel(i)} onFocus={() => setSel(i)} onClick={() => setSel(i)}
+              className="absolute inset-0 -mx-[1px] cursor-pointer" />
+            <span aria-hidden="true"
+              className={`pointer-events-none w-full rounded-t-[3px] transition-colors ${i === sel
+                ? "bg-primary-strong dark:bg-[var(--forest-400)]" : "bg-[var(--chart-1)] opacity-80"}`}
+              style={{ height: d.sessions ? `max(3px, ${(d.sessions / max) * 100}%)` : "2px" }} />
+          </li>
+        ))}
+      </ol>
+      <ol aria-hidden="true" className="mt-2 flex gap-[2px] text-[12px] text-fg3">
+        {days.map((d, i) => (
+          <li key={d.day} className="min-w-0 flex-1 overflow-visible whitespace-nowrap">
+            {i % step === 0 ? dayLabel(d.day).slice(0, 6) : ""}
+          </li>
+        ))}
+      </ol>
+      {cur && (
+        <p className="mt-3 text-[13px] text-fg2" aria-live="polite">
+          <span className="font-semibold text-fg1">{dayLabel(cur.day)}</span> · {plural(cur.sessions, "session")}
+          {" "}· {plural(cur.store_orders, "order")} · {pct(cur.order_rate)} converted
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Online store visits and how many became orders. */
+function Conversion({ data }: { data: MisData }) {
+  const s = data.conversion;
+  if (s.error) return <Failed title="store conversion" error={s.error} />;
+  if (data.conversionDaily.error) return <Failed title="store conversion" error={data.conversionDaily.error} />;
+  const r = s.data;
+  const days = data.conversionDaily.data ?? [];
+  const otherChannel = data.channel !== "all" && data.channel !== "shopify";
+  const tile = (label: string, value: string, note: string, strong = false) => (
+    <div className="min-w-0">
+      <p className="text-xs font-medium uppercase tracking-[0.06em] text-fg3">{label}</p>
+      <p className={`mt-1 tabular-nums ${strong ? "text-3xl font-semibold" : "text-xl font-semibold"}`}>{value}</p>
+      <p className="mt-0.5 text-[13px] text-fg3">{note}</p>
+    </div>
+  );
+  return (
+    <ChartCard className="lg:col-span-2" title="Store visits and conversion"
+      sub={sub(data, "Online store")} tag={otherChannel ? "Online store only" : undefined}
+      table={days.length ? { columns: ["Day", "Sessions", "Added to cart", "Reached checkout", "Completed Shopify checkout", "Orders", "Conversion"],
+        rows: days.map((d) => [dayLabel(d.day), n(d.sessions), n(d.cart_sessions), n(d.checkout_sessions), n(d.completed_sessions),
+          n(d.store_orders), pct(d.order_rate)]) } : undefined}>
+      {otherChannel ? <Empty>Store visits are counted for the Shopify online store only.</Empty>
+        : !r || r.days === 0 ? <Empty>No store visits from Shopify for {rangeLabel(data.range)} yet.</Empty> : (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4">
+            {tile("Conversion rate", pct(r.order_rate), `${plural(r.store_orders, "order")} from ${plural(r.sessions, "session")}`, true)}
+            {tile("Sessions", n(r.sessions), `${plural(r.days, "day")} with data`)}
+            {tile("Added to cart", pct(r.cart_rate), plural(r.cart_sessions, "session"))}
+            {tile("Reached checkout", pct(r.checkout_rate), plural(r.checkout_sessions, "session"))}
+          </div>
+          <DayBars days={days} />
+          <p className="mt-3 text-xs text-fg3">
+            Conversion rate: storefront orders ÷ online store sessions. Draft orders, quick sales and POS are not counted.
+            Shopify&apos;s own rate ({pct(r.completed_rate)}) counts only checkouts finished on Shopify&apos;s checkout page,
+            so it misses orders placed through a checkout app such as Razorpay Magic Checkout.
+            {r.unknown_orders > 0 && ` ${plural(r.unknown_orders, "order")} on these days ${r.unknown_orders === 1 ? "has" : "have"} no source yet and ${r.unknown_orders === 1 ? "is" : "are"} left out until the next full sync.`}
+          </p>
+        </>
+      )}
+    </ChartCard>
+  );
+}
+
 const loaded = (s: Settled<unknown>) => s.data !== undefined || s.error !== undefined;
 
 export function MisInsights({ data }: { data: MisData }) {
@@ -265,6 +347,7 @@ export function MisInsights({ data }: { data: MisData }) {
   if (!all.some(loaded)) return null;
   return (
     <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
+      <Conversion data={data} />
       <PaymentModes data={data} />
       <Couriers data={data} />
       <Customers data={data} />

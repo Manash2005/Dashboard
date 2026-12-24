@@ -47,6 +47,12 @@ export type ProductCoverage = {
 export type SourceRow = { id: string; kind: string; display_name: string; status: string; last_synced_at: string | null };
 export type Settled<T> = { data?: T; error?: string };
 
+/** Online store sessions (Shopify analytics) and storefront orders on those days; rates are null with no sessions. */
+export type ConversionRow = { days: number; sessions: number; cart_sessions: number; checkout_sessions: number;
+  completed_sessions: number; store_orders: number; unknown_orders: number; order_rate: number | null;
+  cart_rate: number | null; checkout_rate: number | null; completed_rate: number | null };
+export type ConversionDay = { day: string; sessions: number; cart_sessions: number; checkout_sessions: number;
+  completed_sessions: number; store_orders: number; unknown_orders: number; order_rate: number | null };
 export type MisData = {
   range: Range;
   comp: Range | null;
@@ -70,6 +76,8 @@ export type MisData = {
   adSources: Settled<AdSourceRow[]>;
   regions: Settled<RegionRow[]>;
   pincodes: Settled<PincodeRow[]>;
+  conversion: Settled<ConversionRow | null>;
+  conversionDaily: Settled<ConversionDay[]>;
   sources: Settled<SourceRow[]>;
   /** Why order figures are not available (no store connected, or never synced); null when they are. */
   noSales: string | null;
@@ -111,7 +119,8 @@ export async function loadMis(ws: string, f: Filters): Promise<MisData> {
   const trend = trendRange(range);
   const ch = f.channel;
   const [now, then, channels, monthly, breakdown, events, products, coverage, orders, sources,
-    paymentModes, couriers, customers, shipping, productReturns, refunds, discountCodes, adSources, regions, pincodes] = await Promise.all([
+    paymentModes, couriers, customers, shipping, productReturns, refunds, discountCodes, adSources, regions, pincodes,
+    conversion, conversionDaily] = await Promise.all([
     settle(misLines(ws, range, ch)),
     comp ? misLines(ws, comp, ch).catch(() => null) : null,
     ch === "all" ? settle(Promise.all(MIS_CHANNELS.map(async (id) => ({ id, lines: await misLines(ws, range, id) })))) : null,
@@ -171,6 +180,12 @@ export async function loadMis(ws: string, f: Filters): Promise<MisData> {
       typed<RegionRow>(r, ["placed", "kept", "cancelled", "rto", "shipped", "rto_rate", "net"]))),
     settle(run<Record<string, unknown>>(ws, "mis_pincodes", range, ch).then((r) =>
       typed<PincodeRow>(r, ["shipped", "rto", "rto_rate"]))),
+    settle(run<Record<string, unknown>>(ws, "mis_conversion", range, ch).then((r) =>
+      typed<ConversionRow>(r, ["days", "sessions", "cart_sessions", "checkout_sessions", "completed_sessions", "store_orders",
+        "unknown_orders", "order_rate", "cart_rate", "checkout_rate", "completed_rate"])[0] ?? null)),
+    settle(run<Record<string, unknown>>(ws, "mis_conversion_daily", range, ch).then((r) =>
+      typed<ConversionDay>(r, ["sessions", "cart_sessions", "checkout_sessions", "completed_sessions", "store_orders",
+        "unknown_orders", "order_rate"]))),
   ]);
   // Orders exist, or a store has synced: a zero is a real zero. Otherwise sales are unknown, not zero.
   const anyOrders = (now.data?.orders_placed?.n ?? 0) > 0 || (then?.orders_placed?.n ?? 0) > 0;
@@ -179,5 +194,6 @@ export async function loadMis(ws: string, f: Filters): Promise<MisData> {
   const noSales = anyOrders || synced || sources.error ? null
     : stores.length ? "Shopify has not synced yet" : "Connect Shopify to see sales";
   return { range, comp, channel: ch, now, then: then && !misEmpty(then) ? then : null, channels, monthly, breakdown, events, products, coverage, orders, sources, noSales,
-    paymentModes, couriers, customers, shipping, productReturns, refunds, discountCodes, adSources, regions, pincodes };
+    paymentModes, couriers, customers, shipping, productReturns, refunds, discountCodes, adSources, regions, pincodes,
+    conversion, conversionDaily };
 }

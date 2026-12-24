@@ -339,6 +339,15 @@ Mapping template definition (jsonb):
   never name, street, phone or email. A payload without a `region` key keeps the stored
   region. A GraphQL `ACCESS_DENIED` (a field the app may not read) is `access_denied`,
   not a revoked login, and an optional query skips it.
+- `order_extras.order_source` (20261224000600): Shopify's `sourceName` of the order
+  (`web`, a checkout app's id, `shopify_draft_order`, `quick_sale`, `pos`). A payload
+  without the key keeps the stored value.
+- `store_sessions` (20261224000600): one row per Shopify source and day (the store's own
+  day, IST): `sessions`, `cart_sessions`, `checkout_sessions`, `completed_sessions`, as
+  Shopify analytics reports them (ShopifyQL `FROM sessions`, needs `read_reports`). Counts
+  only. Written only by the worker through `public.connector_ingest_sessions(run, days)`,
+  which upserts (Shopify revises recent days). The query is optional: refused or not
+  parsed, the orders still sync and the run notes `sessions_unavailable`.
 - `shipments.cod_remitted_at` drives `cod_pending`.
 - `payment_methods.masked_ref` stores at most the last 4 digits.
 
@@ -544,6 +553,8 @@ each one requires.
 | `acc_gst` | finance.read + sales.read | GST collected on kept orders by type and rate, `not_split` (kept orders without tax details), `collected_total` (= MIS GST collected), `gst_paid` (paid GST paid lines by the date paid, as in money_out) and `payable_estimate` = collected − paid |
 | `mis_regions` | finance.read + sales.read | Per shipping state (unknown = no region): placed, kept, cancelled, RTO/returned, shipped, RTO rate and net revenue of kept orders |
 | `mis_pincodes` | finance.read + sales.read | Pincodes with RTO or returned orders in the period: shipped, RTO/returned, RTO rate; most first, at most 100 |
+| `mis_conversion` | sales.read | Online store sessions in the period and storefront orders (any status; not draft orders, quick sales or POS) placed on days with session data, from the same source: orders per session (the conversion rate, totals over totals), and the share of sessions that added to cart, reached checkout and completed Shopify's checkout. Another sales channel: no days. `unknown_orders`: orders whose source is not stored yet |
+| `mis_conversion_daily` | sales.read | The same per day, with orders per session |
 | `orders_list` | sales.read | The Orders page: every order placed in the period (IST), newest first, at most 2,000, with date and time, status, payment, new/returning, subtotal (= gross), discount, shipping, GST (included), total = subtotal − discount + shipping, refunded, items (title, variant, SKU, qty, unit price, gross, discount), codes, courier, tracking number, latest delivery status and shipping state. No costs or margins (`private.orders_list`, 20261224000500) |
 | `mis_orders` v2 | finance.read + sales.read | The v1 columns plus customer (new/returning), couriers, discount codes, ad source, refunded and shipping charged (`private.mis_order_rows`) |
 | `mis_orders` | finance.read + sales.read | One row per order placed in the period (IST date), newest first, at most 2,000: order name, date, channel, status, payment mode, `kept` (counts in the MIS: not cancelled, RTO or returned), its products ("title × qty", one entry per product), units, net (gross − discount − GST), cost of goods (null with no Shopify cost), and for kept orders with a cost: gross profit and margin. The kept rows' net adds up to the MIS net revenue |

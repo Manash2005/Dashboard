@@ -44,8 +44,12 @@ Branch: `feat/user-specific`. Written 22 Dec 2026 against Akshmala's production 
   new details when they are synced again. Partial refunds are shown but not yet taken off net
   revenue: that would change the MIS definition, so it waits for the founder's decision.
 - **Orders by state (24 Dec 2026):** net revenue and RTO rate per shipping state, and the pincodes
-  with returns (migration 20261224000400). Full order history and conversion rate wait on Shopify:
-  the app needs read_all_orders granted, and read_reports plus protected customer data (level 2).
+  with returns (migration 20261224000400).
+- **Full history and conversion (24 Dec 2026):** read_all_orders was granted, so the sync reads
+  orders back to the store's first (Feb 2026). With read_reports the sync also reads online store
+  sessions per day; the MIS card "Store visits and conversion" shows storefront orders ÷ sessions
+  (migration 20261224000600). Shopify's own completed-checkout rate is shown beside it: it misses
+  orders placed through a checkout app such as Razorpay Magic Checkout.
 - **Payment fees and abandoned carts** show "Not available" until the Razorpay connector is built.
 - **Decision signals** are deferred.
 - **Deploy order:** the migration is additive and keeps the old P&L, so the live site keeps working

@@ -123,6 +123,64 @@ do $$ begin
 exception when insufficient_privilege then null;
 end $$;
 
+-- Store sessions and conversion (20261224000600). Sessions are written as the worker would
+-- (service role); every storefront order of the period is marked as coming from "web",
+-- one as a draft order (never counted).
+reset role;
+insert into public.store_sessions (workspace_id, source_id, day, sessions, cart_sessions, checkout_sessions, completed_sessions)
+select s.workspace_id, s.id, d::date, 100, 10, 5, 2
+from public.sources s, generate_series(date '2026-11-01', date '2026-11-30', interval '1 day') d
+where s.kind = 'shopify' and s.workspace_id in ('b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002');
+update public.order_extras e set order_source = 'web'
+from public.orders o where o.workspace_id = e.workspace_id and o.id = e.order_id
+  and o.workspace_id = 'b0000000-0000-4000-8000-000000000001' and o.placed_at >= '2026-10-25' and o.placed_at < '2026-12-05';
+update public.order_extras e set order_source = 'shopify_draft_order'
+where (e.workspace_id, e.order_id) = (select o.workspace_id, o.id from public.orders o
+  where o.workspace_id = 'b0000000-0000-4000-8000-000000000001' and o.placed_at >= '2026-11-10' and o.placed_at < '2026-11-20'
+  order by o.placed_at limit 1);
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+set local role authenticated;
+select pg_temp.ok((select count(*) from public.store_sessions where workspace_id = 'b0000000-0000-4000-8000-000000000002') = 0
+                  and (select count(*) from public.store_sessions) = 30,
+                  'founder reads their own store sessions only');
+select pg_temp.ok((select (days, sessions, cart_sessions, completed_sessions) = (30, 3000, 300, 60)
+                   from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'conversion adds up the period''s sessions');
+select pg_temp.ok((select store_orders from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select count(*) from public.orders o join public.sources s on s.id = o.source_id and s.kind = 'shopify'
+                     join public.order_extras e on e.workspace_id = o.workspace_id and e.order_id = o.id
+                     where o.workspace_id = 'b0000000-0000-4000-8000-000000000001' and e.order_source = 'web'
+                       and (o.placed_at at time zone 'Asia/Kolkata')::date between '2026-11-01' and '2026-11-30'),
+                  'storefront orders are the store''s web orders of the period, without the draft order');
+select pg_temp.ok((select order_rate = round(store_orders::numeric / sessions, 5)
+                   from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'orders per session is total orders / total sessions');
+select pg_temp.ok((select sum(store_orders) from private.mis_conversion_daily('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30'))
+                  = (select store_orders from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'daily storefront orders add up to the period');
+select pg_temp.ok((select store_orders from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-10-25', '2026-12-05'))
+                  = (select store_orders from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30')),
+                  'orders on days without session data are not counted');
+select pg_temp.ok((select days = 0 and order_rate is null
+                   from private.mis_conversion('b0000000-0000-4000-8000-000000000001', '2026-11-01', '2026-11-30', 'amazon')),
+                  'another sales channel has no store conversion');
+do $$ begin
+  perform * from private.mis_conversion('b0000000-0000-4000-8000-000000000002', '2026-11-01', '2026-11-30');
+  raise exception 'FAIL: a founder can read another tenant''s conversion';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  perform public.connector_ingest_sessions(gen_random_uuid(), '[]');
+  raise exception 'FAIL: a signed-in user can call connector_ingest_sessions';
+exception when insufficient_privilege then null;
+end $$;
+do $$ begin
+  insert into public.store_sessions (workspace_id, source_id, day, sessions)
+  select workspace_id, id, date '2026-12-01', 1 from public.sources where kind = 'shopify' limit 1;
+  raise exception 'FAIL: a signed-in user wrote store sessions';
+exception when insufficient_privilege then null;
+end $$;
+
 -- ---------------------------------------------------------------- employee: ops
 select pg_temp.login('a0000000-0000-4000-8000-000000000102');
 select pg_temp.ok((select count(*) from public.transactions) = 0, 'ops cannot read bank/ledger');

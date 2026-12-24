@@ -55,6 +55,10 @@ class FakePostgrest:
             if getattr(self, "extras_missing", False):  # a database without the order_extras migration
                 return httpx.Response(404, json={"code": "PGRST202", "message": "Could not find the function"})
             return httpx.Response(200, json={"extras_new": len(args["p_orders"])})
+        if name == "connector_ingest_sessions":
+            if getattr(self, "sessions_missing", False):  # a database without the store_sessions migration
+                return httpx.Response(404, json={"code": "PGRST202", "message": "Could not find the function"})
+            return httpx.Response(200, json={"session_days_new": len(args["p_days"])})
         if name == "connector_finish_run":
             return httpx.Response(204)
         if name == "connector_credentials":
@@ -132,6 +136,21 @@ def order_region_nodes(ids: list[str]) -> list[dict[str, Any]]:
     return [{"id": i, "shippingAddress": ORDER_REGIONS[i]} if i in ORDER_REGIONS else {"id": i} for i in ids]
 
 
+SESSION_ROWS = [  # Shopify analytics, as strings; one day outside a November sync
+    {"day": "2026-11-10", "sessions": "42", "sessions_with_cart_additions": "3",
+     "sessions_that_reached_checkout": "6", "sessions_that_completed_checkout": "1"},
+    {"day": "2026-11-11", "sessions": "55", "sessions_with_cart_additions": "0",
+     "sessions_that_reached_checkout": "19", "sessions_that_completed_checkout": "0"},
+    {"day": "2026-12-05", "sessions": "9", "sessions_with_cart_additions": "0",
+     "sessions_that_reached_checkout": "0", "sessions_that_completed_checkout": "0"},
+]
+
+
+def sessions_reply() -> dict[str, Any]:
+    return {"data": {"shopifyqlQuery": {"tableData": {"columns": [{"name": "day"}], "rows": SESSION_ROWS},
+                                        "parseErrors": []}}}
+
+
 def order_extras_nodes(ids: list[str]) -> list[dict[str, Any]]:
     return [{"id": i, **ORDER_EXTRAS[i]} if i in ORDER_EXTRAS else {"id": i} for i in ids]
 
@@ -144,6 +163,8 @@ def shopify_api(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": {"nodes": order_extras_nodes(body["variables"]["ids"])}})
     if "OrderRegion" in body["query"]:
         return httpx.Response(200, json={"data": {"nodes": order_region_nodes(body["variables"]["ids"])}})
+    if "StoreSessions" in body["query"]:
+        return httpx.Response(200, json=sessions_reply())
     if "VariantCosts" in body["query"]:
         return httpx.Response(200, json={"data": {"nodes": [
             {"id": i, "inventoryItem": {"unitCost": {"amount": "10.00", "currencyCode": "INR"}}} for i in body["variables"]["ids"]]}})
@@ -162,15 +183,16 @@ def test_shopify_sync_end_to_end():
     fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
     result, api = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
     assert result.status == "success" and result.run_id == "run-1"
-    assert result.stats == {"raw_new": 6, "orders_new": 3, "transactions_new": 0, "lines_new": 3, "extras_new": 2}
+    assert result.stats == {"raw_new": 6, "orders_new": 3, "transactions_new": 0, "lines_new": 3, "extras_new": 2,
+                            "session_days_new": 2}
     names = [c[0] for c in fake.calls]
     assert names == ["connector_start_run", "connector_ingest", "connector_ingest_lines", "connector_ingest_extras",
-                     "connector_finish_run"]
+                     "connector_ingest_sessions", "connector_finish_run"]
     extras = {o["order_external_id"]: o for o in fake.calls[3][1]["p_orders"]}
     assert extras["#1001"] == {
         "order_external_id": "#1001", "discount_codes": ["NAMASTE"], "ad_source": "google", "ad_medium": "organic",
         "ad_campaign": "Diwali", "region": {"country": "IN", "state": "MH", "pincode": "411001"},
-        "taxes": [{"tax_type": "IGST", "rate": 0.03, "amount_minor": 16475}],
+        "order_source": "web", "taxes": [{"tax_type": "IGST", "rate": 0.03, "amount_minor": 16475}],
         "refunds": [{"refund_key": "gid://shopify/Refund/1", "refunded_at": "2026-11-09T10:00:00Z", "amount_minor": 10000, "quantity": 1}]}
     assert extras["#1002"]["ad_source"] == "direct" and extras["#1002"]["ad_medium"] is None
     assert extras["#1002"]["region"] == {"country": None, "state": None, "pincode": None}, "no address: region cleared"
@@ -310,3 +332,47 @@ def test_orders_still_sync_when_shopify_refuses_the_order_extras():
     result, _ = run(fake, api, since=date(2026, 11, 1), until=date(2026, 11, 30))
     assert result.status == "success" and result.stats["lines_new"] == 3 and result.stats["extras_unavailable"] == 4
     assert "connector_ingest_extras" not in [c[0] for c in fake.calls]
+
+
+def test_sessions_of_the_range_are_saved_and_each_order_says_where_it_came_from():
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    result, api = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    q = next(json.loads(r.content) for r in api.requests if "StoreSessions" in json.loads(r.content)["query"])
+    assert q["variables"]["q"].endswith("TIMESERIES day SINCE 2026-11-01 UNTIL 2026-11-30")
+    days = next(c[1]["p_days"] for c in fake.calls if c[0] == "connector_ingest_sessions")
+    assert days == [  # December's row is outside the sync's range
+        {"day": "2026-11-10", "sessions": 42, "cart_sessions": 3, "checkout_sessions": 6, "completed_sessions": 1},
+        {"day": "2026-11-11", "sessions": 55, "cart_sessions": 0, "checkout_sessions": 19, "completed_sessions": 0}]
+    extras = {o["order_external_id"]: o for o in next(c[1]["p_orders"] for c in fake.calls if c[0] == "connector_ingest_extras")}
+    assert extras["#1001"]["order_source"] == "web" and extras["#1002"]["order_source"] == "quick_sale"
+
+
+def test_refused_analytics_still_sync_the_orders_and_save_no_sessions():
+    def api(req):
+        if "StoreSessions" in json.loads(req.content)["query"]:
+            return httpx.Response(200, json={"errors": [{"message": "Access denied for shopifyqlQuery field",
+                                                         "extensions": {"code": "ACCESS_DENIED"}}]})
+        return shopify_api(req)
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    result, _ = run(fake, api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["sessions_unavailable"] == 1 and result.stats["orders_new"] == 3
+    assert "connector_ingest_sessions" not in [c[0] for c in fake.calls]
+
+
+def test_a_query_shopify_cannot_parse_saves_no_sessions():
+    def api(req):
+        if "StoreSessions" in json.loads(req.content)["query"]:
+            return httpx.Response(200, json={"data": {"shopifyqlQuery": {"tableData": None,
+                                                                         "parseErrors": ["unknown column"]}}})
+        return shopify_api(req)
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    result, _ = run(fake, api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["sessions_unavailable"] == 1
+    assert "connector_ingest_sessions" not in [c[0] for c in fake.calls]
+
+
+def test_a_database_without_store_sessions_still_saves_everything_else():
+    fake = FakePostgrest(source("shopify", config={"shop": "acme-test.myshopify.com"}))
+    fake.sessions_missing = True
+    result, _ = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
+    assert result.status == "success" and result.stats["sessions_not_saved"] == 2 and result.stats["extras_new"] == 2
