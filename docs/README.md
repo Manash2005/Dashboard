@@ -185,7 +185,8 @@ Dashboard:
 Shopify app scopes: `read_orders`, `read_all_orders` (without it Shopify shows
 only 60 days and returning customers count as new), `read_customers` (the
 orders query is refused without it; only the customer id is read, then
-hashed), `read_products` and `read_inventory` (unit cost). Velocity calls are
+hashed), `read_products` and `read_inventory` (unit cost), and `read_reports`
+(store sessions, for conversion rate). Velocity calls are
 paced to its limits (6 s between tracking calls, 12 s between finance calls),
 so 5,000 open AWBs take about half an hour.
 

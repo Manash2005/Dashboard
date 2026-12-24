@@ -1,8 +1,11 @@
 /** Shopify connection helpers that are safe in the browser (no secrets). */
 
 /** Read access only. read_all_orders lifts Shopify's 60-day limit; read_customers is needed for the
- * orders query (only the customer id is read, then hashed); products/inventory give unit cost. */
-export const SHOPIFY_SCOPES = ["read_orders", "read_all_orders", "read_customers", "read_products", "read_inventory"];
+ * orders query (only the customer id is read, then hashed); products/inventory give unit cost;
+ * read_reports allows the store's own analytics (sessions, for conversion rate). */
+export const SHOPIFY_SCOPES = [
+  "read_orders", "read_all_orders", "read_customers", "read_products", "read_inventory", "read_reports",
+];
 
 const SHOP = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 

@@ -85,7 +85,7 @@ The app sends security headers (no framing, nosniff, strict referrer, HSTS) and
 - Webhooks: `<APP_URL>/api/webhooks/shopify` for `app/uninstalled`,
   `customers/data_request`, `customers/redact`, `shop/redact`.
 - Scopes: `read_orders`, `read_all_orders`, `read_customers`, `read_products`,
-  `read_inventory`; request `read_all_orders` and protected customer data
+  `read_inventory`, `read_reports`; request `read_all_orders` and protected customer data
   (level 1) under API access.
 - **Distribution: custom distribution to the pilot merchant's store.** A
   development-only app can't be installed on a real store.
