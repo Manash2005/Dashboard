@@ -3,8 +3,8 @@
 Docs: https://www.velocity.in/shipping-faq/api/ (read 2026-12-25)
   base        https://shazam.velocity.in
   auth        API key from dashboard.velocity.in/shipping/settings/api-keys (valid up to 365 days),
-              header "Authorization: Bearer <key>"; some of the docs' samples send the bare key, so the
-              Connections page tries both and saves config {"auth_scheme": "raw"} for the bare form
+              header "Authorization: Bearer <key>" (some of the docs' samples send the bare key, which
+              the API refuses: checked 2026-12-25)
   shipments   POST /custom/api/v1/shipments  {page, per_page (max 100), date_field, start_time, end_time}
               500 requests / 5 min -> data[].attributes, meta.total. Forward shipments only.
   tracking    POST /custom/api/v1/order-tracking    {"awbs": [...]}  max 50, 24 req / min
@@ -71,8 +71,7 @@ class VelocityConnector(CourierCsvMixin):
 
     def _post(self, ctx: SyncContext, path: str, body: dict[str, Any]) -> dict[str, Any]:
         base = str(ctx.config.get("base_url") or BASE).rstrip("/")
-        auth = ctx.secret if ctx.config.get("auth_scheme") == "raw" else f"Bearer {ctx.secret}"
-        return call(ctx, "Velocity", "POST", f"{base}/{path}", json=body, headers={"Authorization": auth})
+        return call(ctx, "Velocity", "POST", f"{base}/{path}", json=body, headers={"Authorization": f"Bearer {ctx.secret}"})
 
     # ------------------------------------------------------------------ fetch
     def fetch(self, ctx: SyncContext) -> list[RawRecord]:

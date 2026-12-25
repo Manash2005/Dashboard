@@ -19,9 +19,9 @@ export async function POST(req: Request) {
     const key = typeof body.key === "string" ? cleanKey(body.key) : "";
     if (!looksLikeKey(key)) throw new OAuthError(400, `That does not look like a ${courier.name} ${courier.keyName}. Copy it again.`);
 
-    const { authScheme, shipments } = await checkKey(courier, key);
+    const { shipments } = await checkKey(courier, key);
     const sourceId = await rpcAsUser<string>("courier_connect_key",
-      { p_workspace_id: body.workspaceId, p_courier: courier.kind, p_key: key, p_auth_scheme: authScheme }, bearer);
+      { p_workspace_id: body.workspaceId, p_courier: courier.kind, p_key: key }, bearer);
     return Response.json({ sourceId, shipments });
   } catch (e) {
     return errorResponse(e);

@@ -228,10 +228,9 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
   `customers/data_request` needs nothing (no names, emails or phones are stored).
 - `connector_start_run` refuses a second run while one is running (`55006`) and
   marks a run stuck for 2 hours as failed (`abandoned`).
-- `courier_connect_key(workspace, courier, key, auth_scheme)` (20261225000100): Velocity and
+- `courier_connect_key(workspace, courier, key)` (20261225000100): Velocity and
   Shadowfax, run as the founder after the web server has checked the key. Same Vault storage;
-  sets `config.connected_via = 'api_key'`, `key_hint` (last 4 characters), `auth_scheme`
-  (Velocity) and `sync_requested_at`. The same courier again replaces the key.
+  sets `config.connected_via = 'api_key'`, `key_hint` (last 4 characters) and `sync_requested_at`. The same courier again replaces the key.
 
 ### 4.1.1b Scheduled syncs (migrations 1100–1200)
 

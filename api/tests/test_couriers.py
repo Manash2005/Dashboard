@@ -174,11 +174,11 @@ def test_velocity_reads_every_page_and_splits_huge_ranges(make_ctx):
 
 
 def test_velocity_tracks_what_the_list_leaves_out(make_ctx):
-    ctx = make_ctx({"include_gst": True, "auth_scheme": "raw"}, secret="vel-key", handler=velocity_handler, open_awbs=AWBS,
+    ctx = make_ctx({"include_gst": True}, secret="vel-key", handler=velocity_handler, open_awbs=AWBS,
                    awb_courier={AWBS[0]: "velocity", AWBS[1]: "delhivery"})
     by_awb = synced(ctx)
     assert paths(ctx) == ["shipments", "order-tracking", "shipping-charges", "cod-remittance"]
-    assert all(r.headers["Authorization"] == "vel-key" for r in ctx.recorder.requests)
+    assert all(r.headers["Authorization"] == "Bearer vel-key" for r in ctx.recorder.requests)
     s0, s1, s2 = (by_awb[a] for a in AWBS)
     assert s0 == {"courier": "velocity", "awb": AWBS[0], "status": "delivered", "order_external_id": "1001",
                   "shipped_at": "2026-11-21T16:20:31+05:30", "delivered_at": "2026-11-24T13:05:00+05:30",

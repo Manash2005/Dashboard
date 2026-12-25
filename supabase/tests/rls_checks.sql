@@ -1030,7 +1030,7 @@ declare
   before int := (select count(*) from public.sources where workspace_id = ws);
   v uuid; v2 uuid; s public.sources; ref text;
 begin
-  v := public.courier_connect_key(ws, 'velocity', '  vel-key-0001  ', 'bearer');
+  v := public.courier_connect_key(ws, 'velocity', '  vel-key-0001  ');
   select * into s from public.sources where id = v;
   ref := s.credentials_ref;
   perform pg_temp.ok(s.kind = 'velocity' and s.status = 'active' and ref like 'vault:%'
@@ -1039,22 +1039,22 @@ begin
   perform pg_temp.ok((select count(*) from public.sources where workspace_id = ws) = before,
                      'connecting adopts the source that so far held uploads');
   update public.sources set config = config || '{"reauth_required": true}' where id = v;
-  v2 := public.courier_connect_key(ws, 'velocity', 'vel-key-0002', 'raw');
+  v2 := public.courier_connect_key(ws, 'velocity', 'vel-key-0002');
   select * into s from public.sources where id = v;
   perform pg_temp.ok(v2 = v and s.credentials_ref = ref and not s.config ? 'reauth_required'
-                     and s.config ->> 'auth_scheme' = 'raw', 'a new key replaces the old one on the same source');
+                     and s.config ->> 'key_hint' = '0002', 'a new key replaces the old one on the same source');
   begin
-    perform public.courier_connect_key(ws, 'velocity', E'two\nlines-of-text', null);
+    perform public.courier_connect_key(ws, 'velocity', E'two\nlines-of-text');
     raise exception 'FAIL: a key with a line break was saved';
   exception when invalid_parameter_value then null;
   end;
   begin
-    perform public.courier_connect_key(ws, 'shopify', 'some-other-key', null);
+    perform public.courier_connect_key(ws, 'shopify', 'some-other-key');
     raise exception 'FAIL: a store was connected as a courier';
   exception when invalid_parameter_value then null;
   end;
   begin
-    perform public.courier_connect_key('b0000000-0000-4000-8000-000000000002', 'velocity', 'vel-key-0003', null);
+    perform public.courier_connect_key('b0000000-0000-4000-8000-000000000002', 'velocity', 'vel-key-0003');
     raise exception 'FAIL: a founder connected a courier to another workspace';
   exception when insufficient_privilege then null;
   end;
@@ -1062,13 +1062,13 @@ end $$;
 select pg_temp.login('a0000000-0000-4000-8000-000000000103');   -- accounts: no sources.manage
 do $$
 begin
-  perform public.courier_connect_key('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'sfx-token-1', null);
+  perform public.courier_connect_key('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'sfx-token-1');
   raise exception 'FAIL: an employee connected a courier';
 exception when insufficient_privilege then null;
 end $$;
 reset role;
 select set_config('request.jwt.claims', '', true);
-select pg_temp.ok(not has_function_privilege('anon', 'public.courier_connect_key(uuid, text, text, text)', 'execute'),
+select pg_temp.ok(not has_function_privilege('anon', 'public.courier_connect_key(uuid, text, text)', 'execute'),
                   'connecting a courier needs a sign-in');
 select pg_temp.ok(exists (select 1 from public.sources
                           where workspace_id = 'b0000000-0000-4000-8000-000000000001' and kind = 'velocity'

@@ -15,8 +15,6 @@ function apiBase(kind: Courier["kind"]): string {
   return mock ? `${mock.replace(/\/$/, "")}/${kind}` : HOSTS[kind];
 }
 
-export type KeyCheck = { authScheme: "bearer" | "raw" | null; shipments: number | null };
-
 async function post(courier: Courier, path: string, authorization: string, body: unknown): Promise<Response> {
   try {
     return await fetch(`${apiBase(courier.kind)}${path}`, {
@@ -34,7 +32,7 @@ async function post(courier: Courier, path: string, authorization: string, body:
 
 const refused = (res: Response) => res.status === 401 || res.status === 403;
 
-export async function checkKey(courier: Courier, key: string): Promise<KeyCheck> {
+export async function checkKey(courier: Courier, key: string): Promise<{ shipments: number | null }> {
   const wrong = new OAuthError(400, courier.kind === "shadowfax"
     ? "Shadowfax did not accept this token. Copy the production token from Resources in Shadowfax 360 and try again."
     : "Velocity did not accept this key. Generate a new one and paste it here.");
@@ -46,21 +44,14 @@ export async function checkKey(courier: Courier, key: string): Promise<KeyCheck>
     const res = await post(courier, "/api/v4/clients/bulk_track/", `Token ${key}`, { awb_numbers: ["SF0000000000"] });
     if (refused(res)) throw wrong;
     if (!res.ok) throw down(res);
-    return { authScheme: null, shipments: null };
+    return { shipments: null };
   }
 
-  // Velocity's docs ask for "Bearer <key>", but some of their samples send the bare key: accept either
-  const list = { page: 1, per_page: 1 };
-  let authScheme: KeyCheck["authScheme"] = "bearer";
-  let res = await post(courier, "/custom/api/v1/shipments", `Bearer ${key}`, list);
-  if (refused(res)) {
-    authScheme = "raw";
-    res = await post(courier, "/custom/api/v1/shipments", key, list);
-  }
+  const res = await post(courier, "/custom/api/v1/shipments", `Bearer ${key}`, { page: 1, per_page: 1 });
   if (refused(res)) throw wrong;
   if (!res.ok) throw down(res);
   const body = (await res.json().catch(() => null)) as { data?: unknown; meta?: { total?: unknown } } | null;
   if (!Array.isArray(body?.data)) throw down(res);
   const total = body.meta?.total;
-  return { authScheme, shipments: typeof total === "number" ? total : null };
+  return { shipments: typeof total === "number" ? total : null };
 }

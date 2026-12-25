@@ -3,7 +3,7 @@
 --
 -- Neither courier offers a sign-in-and-approve (OAuth) flow to other apps, so the
 -- founder pastes one key. The web app checks it with the courier first, then calls
---   courier_connect_key(workspace, courier, key, auth_scheme) -> source id
+--   courier_connect_key(workspace, courier, key) -> source id
 -- as the signed-in founder. The key goes to Supabase Vault (credentials_ref
 -- vault:<id>); only the sync worker (service role) reads it back. Connecting the
 -- same courier again replaces the key on the same source, and the first sync is
@@ -15,8 +15,7 @@
 -- first instead of counting the parcel twice.
 -- =============================================================================
 
-create or replace function public.courier_connect_key(
-  p_workspace_id uuid, p_courier text, p_key text, p_auth_scheme text default null)
+create or replace function public.courier_connect_key(p_workspace_id uuid, p_courier text, p_key text)
 returns uuid
 language plpgsql security definer
 set search_path = ''
@@ -38,9 +37,6 @@ begin
   end if;
   if v_key is null or length(v_key) not between 8 and 4096 or v_key !~ '^[\x21-\x7e]+$' then
     raise exception 'that does not look like an API key' using errcode = '22023';
-  end if;
-  if p_auth_scheme is not null and p_auth_scheme not in ('bearer', 'raw') then
-    raise exception 'unknown key format' using errcode = '22023';
   end if;
 
   -- two clicks at once must not make two sources
@@ -65,17 +61,16 @@ begin
   set status = 'active',
       credentials_ref = 'vault:' || v_secret,
       config = '{"initial_days": 90}'::jsonb   -- how far back the first sync looks
-               || (config - 'reauth_required' - 'auth_scheme' - 'base_url' - 'staging')
-               || jsonb_strip_nulls(jsonb_build_object(
-                    'connected_via', 'api_key', 'connected_at', now(), 'sync_requested_at', now(),
-                    'key_hint', right(v_key, 4), 'auth_scheme', p_auth_scheme))
+               || (config - 'reauth_required' - 'base_url' - 'staging')
+               || jsonb_build_object('connected_via', 'api_key', 'connected_at', now(),
+                                     'sync_requested_at', now(), 'key_hint', right(v_key, 4))
   where id = v_src;
   return v_src;
 end;
 $$;
 
-revoke all on function public.courier_connect_key(uuid, text, text, text) from public, anon;
-grant execute on function public.courier_connect_key(uuid, text, text, text) to authenticated;
+revoke all on function public.courier_connect_key(uuid, text, text) from public, anon;
+grant execute on function public.courier_connect_key(uuid, text, text) to authenticated;
 
 create index shipments_ws_awb_idx on public.shipments (workspace_id, awb);
 
