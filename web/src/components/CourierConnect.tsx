@@ -3,6 +3,7 @@
 import { ClipboardPaste, ExternalLink, Loader2, Truck } from "lucide-react";
 import { useRef, useState } from "react";
 import { Card, CardTitle } from "@/components/kit";
+import { RemittanceUpload } from "@/components/RemittanceUpload";
 import { cleanKey, looksLikeKey, type Courier } from "@/lib/couriers";
 import { supabase } from "@/lib/supabase";
 import type { SyncSource } from "@/lib/sync";
@@ -113,6 +114,7 @@ export function CourierCard({ courier, workspaceId, canManage, loading, source, 
           </p>
           <div className="mt-2">{syncLine}</div>
           {courier.limits && <p className="mt-3 text-xs text-fg2">{courier.limits}</p>}
+          {canManage && courier.remittanceReport && <RemittanceUpload courier={courier} workspaceId={workspaceId} onSaved={onChanged} />}
           {canManage && (
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {!confirming ? (

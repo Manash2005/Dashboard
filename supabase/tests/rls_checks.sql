@@ -1091,6 +1091,59 @@ select pg_temp.ok((select string_agg(courier || ' ' || awb || ' ' || status, ', 
                   = 'delhivery JOINTEST1 delivered, velocity JOINTEST2 delivered, bluedart JOINTEST3 delivered, delhivery JOINTEST3 in_transit',
                   'an aggregator''s parcel is saved once; two ordinary couriers stay apart');
 
+-- A courier's COD remittance report (20261225000200)
+insert into public.sources (workspace_id, kind, display_name)
+values ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'Shadowfax');
+insert into public.shipments (workspace_id, courier, awb, status, delivered_at, cod_amount_minor) values
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT1', 'delivered', '2026-11-01T10:00Z', 100000),
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT2', 'delivered', '2026-11-01T10:00Z', 50000),
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT3', 'delivered', '2026-11-01T10:00Z', null),
+  ('b0000000-0000-4000-8000-000000000002', 'shadowfax', 'SFREMIT2', 'delivered', '2026-11-01T10:00Z', 70000);
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+do $$
+declare
+  ws constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  report constant jsonb := '[{"awb": "sfremit1 ", "remitted_on": "2026-11-10", "amount_minor": 100000},
+                             {"awb": "SFREMIT3", "remitted_on": "2026-11-10", "amount_minor": 30000},
+                             {"awb": "NOTOURS", "remitted_on": "2026-11-10", "amount_minor": null}]';
+  a jsonb; b jsonb;
+begin
+  a := public.courier_remittance_import(ws, 'shadowfax', report, 'nov.csv');
+  perform pg_temp.ok(not (a ->> 'saved')::boolean and (a ->> 'matched')::int = 2 and (a ->> 'unknown')::int = 1
+                     and (a ->> 'newly_paid')::int = 2 and (a ->> 'newly_paid_minor')::int = 130000
+                     and (a ->> 'awaiting_before_minor')::int - (a ->> 'awaiting_after_minor')::int = 100000
+                     and not exists (select 1 from public.shipments where awb like 'SFREMIT%' and cod_remitted_at is not null),
+                     'a remittance report is previewed without saving');
+  b := public.courier_remittance_import(ws, 'shadowfax', report, 'nov.csv', true);
+  perform pg_temp.ok((b ->> 'saved')::boolean and b - 'saved' = a - 'saved'
+                     and (select string_agg(awb || ' ' || coalesce((cod_remitted_at at time zone 'Asia/Kolkata')::date::text, '-') || ' '
+                                            || cod_amount_minor, ', ' order by awb)
+                          from public.shipments where workspace_id = ws and awb like 'SFREMIT%')
+                         = 'SFREMIT1 2026-11-10 100000, SFREMIT2 - 50000, SFREMIT3 2026-11-10 30000',
+                     'saving it marks the parcels paid and fills a missing COD amount');
+  a := public.courier_remittance_import(ws, 'shadowfax', report, 'nov.csv', true);
+  perform pg_temp.ok((a ->> 'newly_paid')::int = 0 and not (a ->> 'saved')::boolean, 'the same report again changes nothing');
+  begin
+    perform public.courier_remittance_import(ws, 'shadowfax', '[{"awb": "SFREMIT2", "remitted_on": "2999-01-01"}]', null, true);
+    raise exception 'FAIL: a payment date in the future was saved';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.courier_remittance_import('b0000000-0000-4000-8000-000000000002', 'shadowfax', report, null, true);
+    raise exception 'FAIL: a founder changed another workspace''s courier payments';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', true);
+select pg_temp.ok((select cod_remitted_at is null from public.shipments
+                   where awb = 'SFREMIT2' and workspace_id = 'b0000000-0000-4000-8000-000000000002')
+                  and (select count(*) from public.audit_log where action = 'cod_remittance_import') = 1,
+                  'a remittance report stays in its workspace and is in the audit log');
+select pg_temp.ok(not has_function_privilege('anon', 'public.courier_remittance_import(uuid, text, jsonb, text, boolean)', 'execute'),
+                  'importing a remittance report needs a sign-in');
+
 -- Every built-in metric template compiles and runs against the seed (as the
 -- founder, since cross-table figures check the caller's permissions).
 select pg_temp.login('a0000000-0000-4000-8000-000000000101');

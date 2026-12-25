@@ -199,13 +199,18 @@ does the rest: `POST /api/connect/courier` checks the key with the courier, then
 
 | | Velocity | Shadowfax |
 |---|---|---|
-| Key | `dashboard.velocity.in/shipping/settings/api-keys`, at most 365 days | Shadowfax 360 > Resources, production token, does not expire |
+| Key | `dashboard.velocity.in/shipping/settings/api-keys`, at most 365 days | Shadowfax 360 > Resources or Integrations, production token, does not expire |
 | Finds shipments by | listing the account | asking about the AWBs the store recorded (it has no list call) |
 | Status, RTO, delivery date | yes | yes |
 | COD amount | yes | yes |
 | Shipping and RTO charges | yes | not in its API: import its billing report (`--csv`) |
-| COD remittance date | yes | not in its API: import its remittance report (`--csv`) |
+| COD remittance date | yes | not in its API: upload its remittance report on the card |
 | Docs | <https://www.velocity.in/shipping-faq/api/> | <https://developer.shadowfax.in/docs> |
+
+Shadowfax's API never says when it paid out COD, so its card has **Upload remittance report** (CSV).
+The browser reads the AWB, payment date and amount (`web/src/lib/remittance.ts`; the founder picks the
+columns when their names are not known), shows what would change, and saves through
+`courier_remittance_import`. Parcels Founder OS does not have are skipped.
 
 A key the courier stops accepting shows as "Needs reconnecting". Customers' names,
 phones and addresses in the couriers' answers are dropped before anything is saved.

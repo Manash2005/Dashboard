@@ -14,6 +14,8 @@ export type Courier = {
   steps: string[];
   /** said once connected, when the courier's API leaves something out */
   limits?: string;
+  /** the API has no COD payment dates: offer the courier's remittance report as an upload */
+  remittanceReport?: boolean;
 };
 
 export const COURIERS: Courier[] = [
@@ -31,8 +33,9 @@ export const COURIERS: Courier[] = [
     about: "Delivery and RTO status and COD amounts for the parcels your store ships with Shadowfax.",
     keyName: "API token",
     keyUrl: "https://shadowfax360.in",
-    steps: ["Sign in to Shadowfax 360 and open Resources.", "Copy the production token, not the staging one."],
-    limits: "Shadowfax does not share shipping charges or COD remittance dates this way, so those stay empty.",
+    steps: ["Sign in to Shadowfax 360 and open Resources or Integrations.", "Copy the production token, not the staging one. If there is none yet, generate it."],
+    limits: "Shadowfax does not share shipping charges this way, so those stay empty.",
+    remittanceReport: true,
   },
 ];
 
