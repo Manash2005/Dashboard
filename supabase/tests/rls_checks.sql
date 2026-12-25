@@ -1186,6 +1186,35 @@ begin
   perform pg_temp.ok((select (cod_remitted_at at time zone 'Asia/Kolkata')::date = today from public.shipments where awb = 'SFEST1'),
                      'yes saves the date');
   select id into src from public.sources where workspace_id = ws and kind = 'shadowfax';
+  -- a month's real spend (20261225000400): 4700 is SFEST2's own charge, 5900 SFEST1's quote
+  perform public.courier_set_month_spend(src, '2020-06-01', 11800, true);
+  perform pg_temp.ok((select value from private.mis(ws, '2020-06-01', '2020-06-30') where key = 'sell_shipping') = 4700 + 10000
+                     and (select value from private.pnl(ws, '2020-06-01', '2020-06-30') where key = 'outward_shipping') = 14700
+                     and (select freight from private.mis_couriers(ws, '2020-06-01', '2020-06-30') where courier = 'shadowfax') = 14700
+                     and (public.run_metric(ws, 'shipping_estimated', '2020-06-01', '2020-06-30') -> 0 ->> 'value')::int = 0,
+                     'a month''s real spend, before GST, replaces its estimates and keeps real charges');
+  perform pg_temp.ok((select value from private.mis(ws, '2020-06-01', '2020-06-30', 'shopify') where key = 'sell_shipping') = 14700
+                     and (select value from private.mis(ws, '2020-06-01', '2020-06-30', 'offline') where key = 'sell_shipping') = 0
+                     and (select value from private.mis(ws, '2020-06-01', '2020-06-09') where key = 'sell_shipping') = 3000
+                     and (select value from private.mis(ws, '2020-06-10', '2020-07-31') where key = 'sell_shipping') = 4700 + 7000,
+                     'the spend counts for Online, and part of a month takes its share by days');
+  perform public.courier_set_month_spend(src, '2020-07-01', 6500, false);
+  perform pg_temp.ok((select value from private.mis(ws, '2020-07-01', '2020-07-31') where key = 'sell_shipping') = 6500,
+                     'spend counts in a month without parcels');
+  perform public.courier_set_month_spend(src, '2020-07-01', null, null);
+  perform public.courier_set_month_spend(src, '2020-06-01', null, null);
+  perform pg_temp.ok((select value from private.mis(ws, '2020-06-01', '2020-07-31') where key = 'sell_shipping') = 10600,
+                     'removing the spend brings the estimates back');
+  begin
+    perform public.courier_set_month_spend(src, today, 100, true);
+    raise exception 'FAIL: spend was saved for a month that has not ended';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    insert into public.courier_month_spend (workspace_id, courier, month, entered_minor, includes_gst) values (ws, 'shadowfax', '2020-08-01', 1, false);
+    raise exception 'FAIL: courier spend was written directly';
+  exception when insufficient_privilege then null;
+  end;
   perform public.courier_set_estimates(src, '560001', 0.5);
   perform pg_temp.ok((select config ->> 'pickup_pincode' = '560001' and config ? 'sync_requested_at' from public.sources where id = src)
                      and (select freight_estimate_minor is null from public.shipments where awb = 'SFEST1'),

@@ -211,7 +211,8 @@ Shadowfax's API shares neither payout dates nor charges, so Founder OS estimates
 (20261225000300). COD counts as received 2 business days after delivery and the Dashboard asks
 whether it came; "Not yet" puts it back in COD awaiting for 2 days. Shipping is its rate
 calculator's price from the pickup pincode set on the card, before GST and without COD or RTO
-fees; a real charge replaces it. To confirm many payouts at once, the card has **Upload remittance report** (CSV).
+fees; a real charge replaces it, and so does a finished month's real spend typed on the card
+(20261225000400). To confirm many payouts at once, the card has **Upload remittance report** (CSV).
 The browser reads the AWB, payment date and amount (`web/src/lib/remittance.ts`; the founder picks the
 columns when their names are not known), shows what would change, and saves through
 `courier_remittance_import`. Parcels Founder OS does not have are skipped.

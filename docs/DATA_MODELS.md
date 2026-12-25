@@ -240,6 +240,9 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
   `cod_due_on` holds the next day to ask after a "Not yet". `cod_payout_checks` lists payouts to confirm,
   `cod_payout_answer` saves the answer, `courier_set_estimates` the pickup pincode and weight. The worker
   reads `connector_estimates_due` and writes `connector_save_estimates` (service role).
+- `courier_month_spend` (20261225000400): real courier spend per finished month, typed by the founder through
+  `courier_set_month_spend`. `private.courier_spend_adjust(...)` adds it to shipping figures and takes off the
+  estimates it replaces; it belongs to the month, not to parcels.
 - Category `mm_courier_wallet` (Money movement): courier wallet recharges, outside the MIS.
 
 ### 4.1.1b Scheduled syncs (migrations 1100–1200)
