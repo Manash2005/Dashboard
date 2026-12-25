@@ -231,6 +231,10 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
 - `courier_connect_key(workspace, courier, key)` (20261225000100): Velocity and
   Shadowfax, run as the founder after the web server has checked the key. Same Vault storage;
   sets `config.connected_via = 'api_key'`, `key_hint` (last 4 characters) and `sync_requested_at`. The same courier again replaces the key.
+- `courier_remittance_import(workspace, courier, rows, file_name, apply)` marks COD parcels as paid from a
+  courier's remittance report, for people with `logistics.write`. `apply = false` only previews. It sets
+  `cod_remitted_at`, fills a missing `cod_amount_minor`, keeps the rows in `raw_records` and the old values
+  in `audit_log`.
 
 ### 4.1.1b Scheduled syncs (migrations 1100–1200)
 

@@ -13,7 +13,8 @@ import { ChartCard, DataTable, HBars } from "./viz";
 const CHANNEL_NAME = Object.fromEntries(CHANNELS.map((c) => [c.id, c.label])) as Record<string, string>;
 const MODE_NAME: Record<string, string> = { cod: "Cash on delivery", prepaid: "Prepaid", unknown: "Payment not known" };
 const SEGMENT_NAME: Record<string, string> = { new: "New customers", returning: "Returning customers", unknown: "No customer on the order" };
-const COURIER_NAME: Record<string, string> = { delhivery: "Delhivery", shadowfax: "Shadowfax", velocity: "Velocity", bluedart: "Blue Dart" };
+const COURIER_NAME: Record<string, string> = { delhivery: "Delhivery", shadowfax: "Shadowfax", velocity: "Velocity", bluedart: "Blue Dart",
+  dtdc: "DTDC", ekart: "Ekart", ats: "Amazon Shipping" };
 const n = (v: number) => Math.round(v).toLocaleString("en-IN");
 const pct = (v: number | null) => (v == null ? "—" : percent(v));
 const plural = (v: number, one: string, many = `${one}s`) => `${n(v)} ${v === 1 ? one : many}`;
@@ -53,22 +54,49 @@ function PaymentModes({ data }: { data: MisData }) {
   );
 }
 
-/** RTO rate per courier, for the shipments of the period's orders. */
+const PARCELS = [
+  { key: "delivered", label: "Delivered", fill: "bg-[var(--chart-1)]" },
+  { key: "rto", label: "Returned (RTO)", fill: "bg-loss" },
+  { key: "in_transit", label: "On the way", fill: "hatch" },
+] as const;
+
+/** Where each courier's parcels ended up, for the period's orders. Bars are sized by parcels. */
 function Couriers({ data }: { data: MisData }) {
   const s = data.couriers;
   if (s.error) return <Failed title="couriers" error={s.error} />;
   const rows = s.data ?? [];
+  const max = Math.max(1, ...rows.map((r) => r.shipments));
   return (
-    <ChartCard title="Couriers" sub={sub(data, "RTO rate")}
+    <ChartCard title="Couriers" sub={sub(data, "Parcels")}
       table={{ columns: ["Courier", "Shipments", "Delivered", "RTO", "In transit", "RTO rate", "Freight and RTO charges"],
         rows: rows.map((r) => [COURIER_NAME[r.courier] ?? r.courier, n(r.shipments), n(r.delivered), n(r.rto), n(r.in_transit),
           pct(r.rto_rate), moneyExact(r.freight)]) }}>
       {rows.length === 0 ? <Empty>No shipments for orders in {rangeLabel(data.range)}.</Empty> : (
         <>
-          <HBars format={(v) => percent(v)} higherIsBetter={false} tone="loss"
-            rows={rows.map((r) => ({ id: r.courier, label: COURIER_NAME[r.courier] ?? r.courier, value: r.rto_rate ?? 0,
-              note: `${plural(r.shipments, "shipment")} · ${n(r.delivered)} delivered · ${n(r.rto)} RTO${r.in_transit ? ` · ${n(r.in_transit)} on the way` : ""}` }))} />
-          <p className="mt-3 text-xs text-fg3">RTO rate: RTO ÷ (delivered + RTO). Shipments still on the way are left out.</p>
+          <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg2" aria-hidden="true">
+            {PARCELS.map((p) => (
+              <li key={p.key} className="flex items-center gap-1.5"><span className={`h-2.5 w-2.5 rounded-full ${p.fill}`} />{p.label}</li>
+            ))}
+          </ul>
+          <ul className="mt-4 grid gap-3.5">
+            {rows.map((r) => (
+              <li key={r.courier} className="grid gap-1.5">
+                <div className="flex items-baseline justify-between gap-3 text-sm">
+                  <span className="min-w-0 font-medium break-words sm:truncate">{COURIER_NAME[r.courier] ?? r.courier}</span>
+                  <span className="flex-none font-semibold tabular-nums">{r.rto_rate == null ? "—" : `${percent(r.rto_rate)} RTO`}</span>
+                </div>
+                <div className="h-2.5 overflow-hidden rounded-full bg-sunken" aria-hidden="true">
+                  <div className="flex h-full gap-0.5 overflow-hidden rounded-full" style={{ width: `${(r.shipments / max) * 100}%` }}>
+                    {PARCELS.filter((p) => r[p.key] > 0).map((p) => <span key={p.key} className={p.fill} style={{ flexGrow: r[p.key], flexBasis: 0 }} />)}
+                  </div>
+                </div>
+                <div className="text-xs text-fg3">
+                  {plural(r.shipments, "shipment")} · {n(r.delivered)} delivered · {n(r.rto)} RTO{r.in_transit ? ` · ${n(r.in_transit)} on the way` : ""}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-fg3">RTO rate: RTO ÷ (delivered + RTO). A dash means nothing has been delivered or returned yet.</p>
         </>
       )}
     </ChartCard>
