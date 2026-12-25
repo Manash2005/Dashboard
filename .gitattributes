@@ -1,0 +1,2 @@
+# Function bodies are stored as pushed: keep migrations the same from every computer.
+*.sql text eol=lf

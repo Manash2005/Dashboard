@@ -105,6 +105,7 @@ grant execute on function private.courier_spend_adjust(uuid, date, date, text, t
 
 -- ---------------------------------------------------------------- the figures that use it
 -- One expression changes in each, so they are edited in place; the migration stops if one is not as expected.
+-- Migrations pushed from Windows can hold \r\n line ends, here and in the stored text: they are dropped first.
 do $$
 declare
   r     record;
@@ -120,7 +121,7 @@ begin
      E'  select coalesce(sum(t.signed) filter (where r.root_key in (''travel'',''food'',''misc'')), 0)',
      E'  v_shipping := v_shipping + coalesce((select sum(a.amount) from private.courier_spend_adjust(p_workspace_id, p_from, p_to, p_channel) a), 0);\n\n')
   ) v(fn, before, added) loop
-    v_old := pg_get_functiondef(r.fn::regprocedure);
+    v_old := replace(pg_get_functiondef(r.fn::regprocedure), chr(13), '');
     if length(v_old) - length(replace(v_old, r.before, '')) <> length(r.before) then raise exception '% is not as expected', r.fn; end if;
     execute replace(v_old, r.before, r.added || r.before);
   end loop;
@@ -139,8 +140,8 @@ begin
   and not exists (select 1 from courier_month_spend m where m.workspace_id = s.workspace_id and m.courier = s.courier
                   and m.month = date_trunc(''month'', o.placed_at at time zone ''Asia/Kolkata'')::date)')
   ) v(key, before, after) loop
-    select sql_template into strict v_old from public.metric_definitions where key = r.key and workspace_id is null and is_active;
-    v_new := replace(v_old, r.before, r.after);
+    select replace(sql_template, chr(13), '') into strict v_old from public.metric_definitions where key = r.key and workspace_id is null and is_active;
+    v_new := replace(v_old, replace(r.before, chr(13), ''), replace(r.after, chr(13), ''));
     if v_new = v_old then raise exception 'metric % is not as expected', r.key; end if;
     if r.key = 'courier_performance' then
       v_old := v_new;
@@ -150,7 +151,7 @@ begin
     update public.metric_definitions set sql_template = v_new where key = r.key and workspace_id is null and is_active;
   end loop;
 
-  v_old := pg_get_functiondef('private.mis_couriers(uuid,date,date,text)'::regprocedure);
+  v_old := replace(pg_get_functiondef('private.mis_couriers(uuid,date,date,text)'::regprocedure), chr(13), '');
   v_new := replace(v_old, 'coalesce(sh.rto_charge_minor, 0)), 0)::numeric',
     E'coalesce(sh.rto_charge_minor, 0)), 0)::numeric\n'
     || '         + coalesce((select a.amount from private.courier_spend_adjust(p_workspace_id, p_from, p_to, p_channel) a where a.courier = sh.courier), 0)');
