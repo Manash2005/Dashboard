@@ -3,6 +3,7 @@
 import { ClipboardPaste, ExternalLink, Loader2, Truck } from "lucide-react";
 import { useRef, useState } from "react";
 import { Card, CardTitle } from "@/components/kit";
+import { CourierSpend } from "@/components/CourierSpend";
 import { ShippingEstimate } from "@/components/ShippingEstimate";
 import { RemittanceUpload } from "@/components/RemittanceUpload";
 import { cleanKey, looksLikeKey, type Courier } from "@/lib/couriers";
@@ -119,6 +120,7 @@ export function CourierCard({ courier, workspaceId, canManage, loading, source, 
             <>
               <ShippingEstimate key={`${source.config?.pickup_pincode}`} courier={courier} sourceId={source.id}
                 pincode={source.config?.pickup_pincode} weight={source.config?.parcel_weight_kg} onSaved={onChanged} />
+              <CourierSpend courier={courier} workspaceId={workspaceId} sourceId={source.id} onSaved={onChanged} />
               <RemittanceUpload courier={courier} workspaceId={workspaceId} onSaved={onChanged} />
             </>
           )}
