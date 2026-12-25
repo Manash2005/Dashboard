@@ -97,6 +97,7 @@ class SyncContext:
     http: httpx.Client
     open_awbs: list[str] = field(default_factory=list)          # couriers: AWBs to refresh
     awb_courier: dict[str, str] = field(default_factory=dict)   # AWB -> courier key stored on the shipment
+    stored: dict[str, dict[str, Any]] = field(default_factory=dict)  # couriers: AWB -> the shipment as saved
     sleep: Callable[[float], None] = lambda _s: None
     changed_since: datetime | None = None                       # incremental syncs: objects changed after this
     app_env: dict[str, str] = field(default_factory=dict)       # app-level OAuth client id / secret

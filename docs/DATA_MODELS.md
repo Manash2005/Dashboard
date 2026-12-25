@@ -193,6 +193,9 @@ Ingest rules, all idempotent (re-sending a batch changes nothing):
   placed/fulfilled/delivered.
 - shipments: upsert on `(workspace_id, courier, awb)`. Fields a feed leaves out
   keep their value, so tracking, freight and COD can come from different feeds.
+  Velocity ships through other carriers, so before an insert the trigger
+  `shipments_join_aggregator` gives a parcel the courier name its AWB is already
+  saved under when either side is `velocity`; the parcel is never counted twice.
   A final status never goes back to in transit, `rto` is final, and an `rto`
   shipment marks its order `rto`. The order is found by its name with or without `#`.
 - transactions: upsert on `dedupe_key`; `category_key` (a `system_key`) sets the
@@ -225,6 +228,9 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
   `customers/data_request` needs nothing (no names, emails or phones are stored).
 - `connector_start_run` refuses a second run while one is running (`55006`) and
   marks a run stuck for 2 hours as failed (`abandoned`).
+- `courier_connect_key(workspace, courier, key)` (20261225000100): Velocity and
+  Shadowfax, run as the founder after the web server has checked the key. Same Vault storage;
+  sets `config.connected_via = 'api_key'`, `key_hint` (last 4 characters) and `sync_requested_at`. The same courier again replaces the key.
 
 ### 4.1.1b Scheduled syncs (migrations 1100–1200)
 

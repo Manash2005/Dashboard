@@ -4,8 +4,10 @@ import { AnimatePresence, motion } from "motion/react";
 import { Check, Loader2, Plug, RefreshCw, Store } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
+import { CourierCard, courierConnection } from "@/components/CourierConnect";
 import { Card, CardTitle, Note, Page, PageHead } from "@/components/kit";
 import { NoAccess, useWorkspace } from "@/components/Workspace";
+import { COURIERS } from "@/lib/couriers";
 import { normalizeShop } from "@/lib/shopify";
 import { supabase } from "@/lib/supabase";
 import { everyLabel, latestRuns, syncView, type SyncRun, type SyncSource, type SyncView } from "@/lib/sync";
@@ -95,7 +97,8 @@ function ConnectionsPage() {
 
   const shopify = sources?.data?.find((s) => s.kind === "shopify" && s.config?.connected_via === "oauth") ?? null;
   const shopifyLive = shopify && shopify.status !== "disconnected" && !shopify.config?.reauth_required;
-  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id);
+  const couriers = COURIERS.map((courier) => ({ courier, source: courierConnection(sources?.data ?? [], courier.kind) }));
+  const others = (sources?.data ?? []).filter((s) => s.id !== shopify?.id && !couriers.some((c) => c.source?.id === s.id));
 
   // while a sync is queued or running, refresh every few seconds so the page shows it finish
   const views = (sources?.data ?? []).map(view);
@@ -265,6 +268,15 @@ function ConnectionsPage() {
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> You can disconnect any time; the data already synced stays.
           </p>
         </Card>
+      </div>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-2">
+        {couriers.map(({ courier, source }) => (
+          <CourierCard key={courier.kind} courier={courier} workspaceId={workspaceId} canManage={canManage}
+            loading={!sources} source={source}
+            syncLine={source && <SyncLine s={source} view={view(source)} canManage={canManage} onSync={requestSync} pending={syncing === source.id} />}
+            onChanged={(message) => { setFlash(message); setVersion((v) => v + 1); }} />
+        ))}
       </div>
 
       {sources?.error && <div className="mt-5"><Note tone="error">Could not load your sources: {sources.error}</Note></div>}

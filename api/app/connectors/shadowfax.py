@@ -1,83 +1,88 @@
-"""Shadowfax: shipment tracking by AWB.
+"""Shadowfax: shipment status and COD amount by AWB.
 
-NOT VERIFIED: Shadowfax's developer portal (https://developer.shadowfax.in/)
-renders client-side and could not be read, so the endpoint is configuration,
-not code. Ask your Shadowfax account manager for the tracking API and set:
-  base_url      e.g. "https://dale.shadowfax.in/api/v3/clients/orders/{awb}/track/"
-                ({awb} is replaced; without it the AWBs go in the `awb_param` query param)
-  auth_scheme   "Token" (header "Authorization: Token <key>")
-  fields        where to read each value, dotted paths, defaults below
-Until then, use the CSV import (courier_csv) with Shadowfax's MIS / billing report.
+Docs: https://developer.shadowfax.in/docs (Forward Logistics, read 2026-12-25)
+  base       https://dale.shadowfax.in/api           (staging: https://dale.staging.shadowfax.in/api)
+  auth       header "Authorization: Token <token>"; the founder copies the production token from
+             Shadowfax 360 (shadowfax360.in) > Resources. It does not expire.
+  tracking   POST /v4/clients/bulk_track/  {"awb_numbers": [...]}  max 50
+             -> data[].{awb_number, client_order_id, status, payment_mode, cod_amount,
+                tracking_details[].{created, status_id}}; AWBs of other accounts are left out
+
+Which AWBs: Shadowfax has no call that lists an account's shipments, so the sync worker passes the
+ones the store recorded. The API has no billed freight and no COD remittance either: those come
+from Shadowfax's billing and remittance reports through the CSV import (courier_csv).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .base import ConnectorError, RawRecord, SyncContext, chunked, iso, parse_when
-from .courier_csv import CourierCsvMixin, courier_status
-from .http import json_of, request
+from .base import RawRecord, SyncContext, chunked, iso
+from .courier_api import call, pick, when
+from .courier_csv import CourierCsvMixin
 from .money import to_minor_or_none
 
-DEFAULT_FIELDS = {
-    "awb": "awb_number",
-    "order": "client_order_id",
-    "status": "status",
-    "shipped_at": "pickup_date",
-    "delivered_at": "delivered_date",
-    "cod_amount": "cod_amount",
+BASE = "https://dale.shadowfax.in/api"
+STAGING = "https://dale.staging.shadowfax.in/api"
+BATCH = 50
+GAP = 1.0   # seconds between calls; Shadowfax publishes no limit
+
+# every status id in the docs' OrderDetails schema -> ours
+STATUS = {
+    **dict.fromkeys(("new", "assigned_for_pickup", "assigned_for_seller_pickup", "ofp", "qc_failed",
+                     "seller_initiated_delay", "seller_not_contactable", "pickup_not_attempted",
+                     "pickup_on_hold", "pending_inscan"), "created"),
+    **dict.fromkeys(("picked", "received_from_client_warehouse", "recd_at_rev_hub", "recd_at_fwd_hub",
+                     "recd_at_fwd_dc", "assigned_for_delivery", "ofd", "cid", "nc", "na", "on_hold",
+                     "ewb_on_hold", "pincode_updated", "reopen_ndr"), "in_transit"),
+    "delivered": "delivered",
+    "partially_delivered": "delivered",
+    "cancelled_by_customer": "cancelled",
+    **dict.fromkeys(("rts", "rts_in_process", "rts_d", "rts_nd", "rto", "rto_d", "rto_nd"), "rto"),
+    "lost": "lost",
 }
-
-
-def _get(obj: Any, path: str) -> Any:
-    for part in path.split("."):
-        if not isinstance(obj, dict):
-            return None
-        obj = obj.get(part)
-    return obj
+PICKED_UP = {"picked", "received_from_client_warehouse", "recd_at_rev_hub", "recd_at_fwd_hub", "recd_at_fwd_dc"}
 
 
 class ShadowfaxConnector(CourierCsvMixin):
     kind = "shadowfax"
 
     def fetch(self, ctx: SyncContext) -> list[RawRecord]:
-        url = ctx.config.get("base_url")
-        if not url:
-            raise ConnectorError("config", "set the Shadowfax tracking URL in the source config, or import a CSV report")
-        headers = {"Authorization": f"{ctx.config.get('auth_scheme') or 'Token'} {ctx.secret}"}
-        fields = {**DEFAULT_FIELDS, **(ctx.config.get("fields") or {})}
+        base = STAGING if ctx.config.get("staging") is True else BASE
         out: list[RawRecord] = []
-        if "{awb}" in url:
-            for awb in ctx.open_awbs:
-                body = json_of(request(ctx.http, "GET", url.replace("{awb}", awb), sleep=ctx.sleep, headers=headers))
-                data = body.get("data", body) if isinstance(body, dict) else None
-                if isinstance(data, dict):
-                    out.append(RawRecord(external_id=f"tracking:{awb}", payload={"awb": awb, **data}))
-            return out
-        param = str(ctx.config.get("awb_param") or "awb_numbers")
-        for group in chunked(ctx.open_awbs, 50):
-            body = json_of(request(ctx.http, "GET", url, sleep=ctx.sleep, params={param: ",".join(group)}, headers=headers))
-            items = body.get("data", []) if isinstance(body, dict) else body
-            for item in items or []:
-                awb = _get(item, fields["awb"])
-                if awb:
-                    out.append(RawRecord(external_id=f"tracking:{awb}", payload={"awb": str(awb), **item}))
+        for i, group in enumerate(chunked(ctx.open_awbs, BATCH)):
+            if i:
+                ctx.sleep(GAP)
+            body = call(ctx, "Shadowfax", "POST", f"{base}/v4/clients/bulk_track/", json={"awb_numbers": group},
+                        headers={"Authorization": f"Token {ctx.secret}"})
+            for item in body.get("data") or []:
+                if not isinstance(item, dict) or not item.get("awb_number"):
+                    continue
+                kept = pick(item, "awb_number", "client_order_id", "status", "payment_mode", "cod_amount", "order_date")
+                kept["tracking_details"] = [pick(e, "created", "status_id") for e in item.get("tracking_details") or []]
+                out.append(RawRecord(external_id=f"tracking:{item['awb_number']}", payload=kept))
+        ctx.notes["awbs_asked"] = len(ctx.open_awbs)
+        ctx.notes["awbs_found"] = len(out)
         return out
 
     def normalize_api(self, rec: RawRecord, ctx: SyncContext) -> list[dict[str, Any]]:
-        fields = {**DEFAULT_FIELDS, **(ctx.config.get("fields") or {})}
         p = rec.payload
-        status = courier_status(_get(p, fields["status"]))
-        s: dict[str, Any] = {"courier": self.courier(ctx), "awb": p["awb"]}
-        if status:
+        awb = str(p["awb_number"])
+        s: dict[str, Any] = {"courier": self.courier(ctx), "awb": awb}
+        status = STATUS.get(str(p.get("status") or "").strip().lower())
+        if status:  # a status Shadowfax adds later leaves the stored one alone
             s["status"] = status
-        order = _get(p, fields["order"])
-        if order:
-            s["order_external_id"] = str(order)
-        s["shipped_at"] = iso(parse_when(_get(p, fields["shipped_at"])))
-        if status == "delivered":
-            s["delivered_at"] = iso(parse_when(_get(p, fields["delivered_at"])))
-        cod = _get(p, fields["cod_amount"])
-        if cod not in (None, "", 0, "0"):
-            s["cod_amount_minor"] = to_minor_or_none(cod, field="cod_amount")
+        # the store's own link to its order is kept; Shadowfax's order id only fills a gap
+        if p.get("client_order_id") and not (ctx.stored.get(awb) or {}).get("order_id"):
+            s["order_external_id"] = str(p["client_order_id"])
+        events = [(when(e.get("created")), str(e.get("status_id") or "").lower()) for e in p.get("tracking_details") or []]
+        picked = [t for t, sid in events if t and sid in PICKED_UP]
+        delivered = [t for t, sid in events if t and STATUS.get(sid) == "delivered"]
+        s["shipped_at"] = iso(min(picked)) if picked else None
+        if status == "delivered" and delivered:
+            s["delivered_at"] = iso(max(delivered))
+        if str(p.get("payment_mode") or "").lower() == "prepaid":
+            s["cod_amount_minor"] = 0   # known to have nothing to collect
+        else:
+            s["cod_amount_minor"] = to_minor_or_none(p.get("cod_amount"), field="cod_amount")
         return [s]
