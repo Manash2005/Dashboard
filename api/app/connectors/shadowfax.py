@@ -8,16 +8,20 @@ Docs: https://developer.shadowfax.in/docs (Forward Logistics, read 2026-12-25)
              -> data[].{awb_number, client_order_id, status, payment_mode, cod_amount,
                 tracking_details[].{created, status_id}}; AWBs of other accounts are left out
 
+  quotes     POST /v1/clients/rate_calculator/  {"origin_pincode", "destination_pincode", "weight" kg, "service"}
+             -> {message, zone, shipping_rate, gst}: a price, ordering nothing; prepaid (wallet) accounts
+
 Which AWBs: Shadowfax has no call that lists an account's shipments, so the sync worker passes the
-ones the store recorded. The API has no billed freight and no COD remittance either: those come
-from Shadowfax's billing and remittance reports through the CSV import (courier_csv).
+ones the store recorded. The API has no billed freight and no COD remittance either. Payout dates are
+expected ones until the founder confirms them or uploads the remittance report, and shipping is
+the rate calculator's quote (supabase/migrations/20261225000300_courier_estimates.sql).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .base import RawRecord, SyncContext, chunked, iso
+from .base import ConnectorError, RawRecord, SyncContext, chunked, iso
 from .courier_api import call, pick, when
 from .courier_csv import CourierCsvMixin
 from .money import to_minor_or_none
@@ -26,6 +30,7 @@ BASE = "https://dale.shadowfax.in/api"
 STAGING = "https://dale.staging.shadowfax.in/api"
 BATCH = 50
 GAP = 1.0   # seconds between calls; Shadowfax publishes no limit
+QUOTE_GAP = 0.3
 
 # every status id in the docs' OrderDetails schema -> ours
 STATUS = {
@@ -63,6 +68,27 @@ class ShadowfaxConnector(CourierCsvMixin):
                 out.append(RawRecord(external_id=f"tracking:{item['awb_number']}", payload=kept))
         ctx.notes["awbs_asked"] = len(ctx.open_awbs)
         ctx.notes["awbs_found"] = len(out)
+        return out
+
+    def quotes(self, ctx: SyncContext, pincodes: list[str]) -> list[dict[str, Any]]:
+        """Shadowfax's price before GST from the founder's pickup pincode to each pincode; none where it has no rate."""
+        base = STAGING if ctx.config.get("staging") is True else BASE
+        out = []
+        for i, pincode in enumerate(pincodes):
+            if i:
+                ctx.sleep(QUOTE_GAP)
+            try:
+                body = call(ctx, "Shadowfax", "POST", f"{base}/v1/clients/rate_calculator/",
+                            json={"origin_pincode": int(ctx.config["pickup_pincode"]), "destination_pincode": int(pincode),
+                                  "weight": float(ctx.config.get("parcel_weight_kg") or 0.5), "service": "forward"},
+                            headers={"Authorization": f"Token {ctx.secret}"})
+            except ConnectorError as e:
+                if e.code == "http_400":  # a pincode Shadowfax does not know: the others still get a price
+                    continue
+                raise
+            amount = to_minor_or_none(body.get("shipping_rate"), field="shipping_rate")
+            if amount is not None:
+                out.append({"pincode": pincode, "amount_minor": amount})
         return out
 
     def normalize_api(self, rec: RawRecord, ctx: SyncContext) -> list[dict[str, Any]]:

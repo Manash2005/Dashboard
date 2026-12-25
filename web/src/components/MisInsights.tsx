@@ -137,6 +137,7 @@ function Shipping({ data }: { data: MisData }) {
       table={r ? { columns: ["Line", "Amount", "Count"], rows: [
         ["Charged to customers", moneyExact(r.charged), `${n(r.charged_orders)} of ${plural(r.kept_orders, "kept order")}`],
         ["Shipping cost (MIS)", moneyExact(r.cost), plural(r.cost_n, "entry", "entries")],
+        ...(r.estimated_n ? [["Of which estimated", moneyExact(r.estimated), plural(r.estimated_n, "parcel")]] : []),
         ["Paid back by customers", pct(r.recovered), ""]] } : undefined}>
       {!r || (r.charged === 0 && r.cost === 0) ? <Empty>No shipping charged or paid in {rangeLabel(data.range)}.</Empty> : (
         <>
@@ -146,6 +147,11 @@ function Shipping({ data }: { data: MisData }) {
           <p className="mt-3 text-sm">
             Customers paid back <span className="font-semibold">{pct(r.recovered)}</span> of the shipping cost.
           </p>
+          {r.estimated_n > 0 && (
+            <p className="mt-1 text-xs text-fg3">
+              {moneyShort(r.estimated)} of the cost is an estimate: the price quoted for {plural(r.estimated_n, "parcel")} whose courier does not share its charges.
+            </p>
+          )}
           <p className="mt-1 text-xs text-fg3">Shipping charged is not part of Gross Sales or net revenue in the MIS.</p>
         </>
       )}

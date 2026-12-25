@@ -17,7 +17,7 @@ endpoints are built they must call `run_metric` too, so there is one metrics pat
 
 ## Stack
 
-- API: Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic (or Supabase migrations), pytest. Connectors use httpx; they write only through `public.connector_ingest` and, for the products on each order, `public.connector_ingest_lines`, and for discount codes, ad source, GST by type and refunds, `public.connector_ingest_extras` (service role), never straight to tables.
+- API: Python 3.12+, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic (or Supabase migrations), pytest. Connectors use httpx; they write only through `public.connector_ingest` and, for the products on each order, `public.connector_ingest_lines`, and for discount codes, ad source, GST by type and refunds, `public.connector_ingest_extras`, and for quoted shipping prices `public.connector_save_estimates` (service role), never straight to tables.
 - Workbook parsing: openpyxl, pandas, python-calamine for speed on large files
 - DB: PostgreSQL via Supabase (RLS on, storage for raw files, Auth for JWT)
 - Jobs: pg-boss style queue on Postgres, or Supabase cron plus a worker process

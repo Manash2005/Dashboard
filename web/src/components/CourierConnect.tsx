@@ -3,13 +3,14 @@
 import { ClipboardPaste, ExternalLink, Loader2, Truck } from "lucide-react";
 import { useRef, useState } from "react";
 import { Card, CardTitle } from "@/components/kit";
+import { ShippingEstimate } from "@/components/ShippingEstimate";
 import { RemittanceUpload } from "@/components/RemittanceUpload";
 import { cleanKey, looksLikeKey, type Courier } from "@/lib/couriers";
 import { supabase } from "@/lib/supabase";
 import type { SyncSource } from "@/lib/sync";
 
 export type CourierSource = SyncSource & {
-  config: (SyncSource["config"] & { connected_via?: string; key_hint?: string }) | null;
+  config: (SyncSource["config"] & { connected_via?: string; key_hint?: string; pickup_pincode?: string; parcel_weight_kg?: number }) | null;
 };
 
 /** The source this card manages: the one with saved access, else one connected here before. */
@@ -114,7 +115,13 @@ export function CourierCard({ courier, workspaceId, canManage, loading, source, 
           </p>
           <div className="mt-2">{syncLine}</div>
           {courier.limits && <p className="mt-3 text-xs text-fg2">{courier.limits}</p>}
-          {canManage && courier.remittanceReport && <RemittanceUpload courier={courier} workspaceId={workspaceId} onSaved={onChanged} />}
+          {canManage && courier.estimates && (
+            <>
+              <ShippingEstimate key={`${source.config?.pickup_pincode}`} courier={courier} sourceId={source.id}
+                pincode={source.config?.pickup_pincode} weight={source.config?.parcel_weight_kg} onSaved={onChanged} />
+              <RemittanceUpload courier={courier} workspaceId={workspaceId} onSaved={onChanged} />
+            </>
+          )}
           {canManage && (
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {!confirming ? (

@@ -125,6 +125,19 @@ def awbs_to_track(kind: str, rows: list[dict[str, Any]], config: dict[str, Any])
     return list(dict.fromkeys(out))
 
 
+def estimate_shipping(db: Supabase, connector: Any, ctx: SyncContext) -> dict[str, int]:
+    """Quotes for parcels the courier shares no charge for. An extra: a refused quote never fails the sync."""
+    try:
+        due = db.rpc("connector_estimates_due", {"p_source_id": ctx.source_id}) or []
+        if not due:
+            return {}
+        quotes = connector.quotes(ctx, [r["pincode"] for r in due])
+        saved = db.rpc("connector_save_estimates", {"p_source_id": ctx.source_id, "p_quotes": quotes}) if quotes else 0
+    except ConnectorError:
+        return {"quotes_failed": 1}
+    return {"quotes_asked": len(due), "shipping_estimated": int(saved or 0)}
+
+
 @dataclass
 class Result:
     run_id: str | None
@@ -245,6 +258,8 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
                 break  # the database does not have store_sessions yet: the orders still count
             for k, v in counts.items():
                 totals[k] = totals.get(k, 0) + int(v)
+        if src["kind"] == "shadowfax" and csv_text is None and config.get("pickup_pincode"):
+            totals.update(estimate_shipping(db, connector, ctx))
     except ConnectorError as e:
         status = "partial" if written else "failed"
         db.rpc("connector_finish_run", {"p_run_id": run_id, "p_status": status, "p_error_code": e.code, "p_error": e.message})
