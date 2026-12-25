@@ -33,7 +33,7 @@ export const ACCOUNT_GROUPS: AccountGroup[] = [
     key: "g_selling", label: "Fulfilment & Selling Expenses", plain: "Cost of getting each order out", section: "cm1",
     lands: "MIS, above Contribution Margin 1 (CM1)",
     options: [
-      { key: "sell_shipping", label: "Shipping", hint: "Forward and RTO shipping, COD charges paid by hand. Courier connectors add their own.", example: "e.g. Porter delivery" },
+      { key: "sell_shipping", label: "Shipping", hint: "Shipping paid by hand, e.g. Porter or Rapido. Connected couriers add their own charges; put their wallet recharges under Money movement.", example: "e.g. Porter delivery" },
       { key: "sell_payment_fees", label: "Payment & platform fees", hint: "Gateway, marketplace and Shopify transaction fees.", example: "e.g. Amazon closing fee" },
       { key: "sell_packaging", label: "Packaging", hint: "Boxes, tape, inserts and other packing material.", example: "e.g. Gift wrap" },
     ],
@@ -76,6 +76,7 @@ export const ACCOUNT_GROUPS: AccountGroup[] = [
     lands: "Not in the MIS: shown under Accounting as other money out",
     options: [
       { key: "mm_gst_paid", label: "GST paid", hint: "GST paid to the government.", example: "e.g. GST for March" },
+      { key: "mm_courier_wallet", label: "Courier wallet recharge", hint: "Money loaded into a courier's wallet (Velocity, Shadowfax). Each parcel's charge already counts as Shipping.", example: "e.g. Velocity wallet" },
       { key: "mm_drawings", label: "Owner drawings", hint: "Money the owner takes out for personal use.", example: "e.g. Personal transfer" },
       { key: "mm_loan_repayment", label: "Loan repayment", hint: "Principal and interest paid on a loan.", example: "e.g. Car loan EMI" },
       { key: "mm_income_tax", label: "Income tax", hint: "Advance tax, TDS and income tax paid.", example: "e.g. Advance tax Q3" },

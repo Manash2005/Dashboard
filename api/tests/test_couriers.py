@@ -330,3 +330,18 @@ def test_courier_csv_negative_freight_is_refused(make_ctx):
 def test_unknown_velocity_record(make_ctx):
     with pytest.raises(ConnectorError):
         VelocityConnector().normalize([RawRecord("weird:1", {})], make_ctx())
+
+
+def test_shadowfax_quotes_shipping_by_pincode(make_ctx):
+    def handler(req):
+        assert str(req.url) == "https://dale.shadowfax.in/api/v1/clients/rate_calculator/"
+        body = json.loads(req.content)
+        assert (body["origin_pincode"], body["weight"], body["service"]) == (560001, 0.5, "forward")
+        if body["destination_pincode"] == 110001:
+            return httpx.Response(200, json={"message": "Success", "zone": "CD", "shipping_rate": "59.00", "gst": "10.62"})
+        if body["destination_pincode"] == 999999:
+            return httpx.Response(400, json={"message": "bad pincode"})
+        return httpx.Response(200, json={"message": "Rate not available", "zone": None, "shipping_rate": None, "gst": None})
+
+    ctx = make_ctx({"pickup_pincode": "560001", "parcel_weight_kg": 0.5}, handler=handler)
+    assert ShadowfaxConnector().quotes(ctx, ["110001", "999999", "744301"]) == [{"pincode": "110001", "amount_minor": 5900}]

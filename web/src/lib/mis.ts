@@ -26,7 +26,9 @@ export type PaymentModeRow = { mode: string; placed: number; kept: number; cance
 export type CourierRow = { courier: string; shipments: number; delivered: number; rto: number; in_transit: number;
   rto_rate: number | null; freight: number };
 export type CustomerRow = { segment: string; orders: number; customers: number; net: number; aov: number | null };
-export type ShippingRow = { charged: number; charged_orders: number; kept_orders: number; cost: number; cost_n: number; recovered: number | null };
+export type ShippingRow = { charged: number; charged_orders: number; kept_orders: number; cost: number; cost_n: number; recovered: number | null;
+  /** the part of cost that is a courier's quoted price */
+  estimated: number; estimated_n: number };
 export type ProductReturnRow = { product_key: string; title: string; units: number; units_shipped: number; units_returned: number;
   units_cancelled: number; return_rate: number | null };
 export type RefundRow = { kind: string; orders: number; refunds: number; amount: number; units: number };
@@ -166,8 +168,11 @@ export async function loadMis(ws: string, f: Filters): Promise<MisData> {
       typed<CourierRow>(r, ["shipments", "delivered", "rto", "in_transit", "rto_rate", "freight"]))),
     settle(run<Record<string, unknown>>(ws, "mis_customers", range, ch).then((r) =>
       typed<CustomerRow>(r, ["orders", "customers", "net", "aov"]))),
-    settle(run<Record<string, unknown>>(ws, "mis_shipping", range, ch).then((r) =>
-      typed<ShippingRow>(r, ["charged", "charged_orders", "kept_orders", "cost", "cost_n", "recovered"])[0] ?? null)),
+    settle(Promise.all([run<Record<string, unknown>>(ws, "mis_shipping", range, ch), run<Record<string, unknown>>(ws, "shipping_estimated", range, ch)])
+      .then(([r, e]) => {
+        const row = typed<ShippingRow>(r, ["charged", "charged_orders", "kept_orders", "cost", "cost_n", "recovered"])[0];
+        return row ? { ...row, estimated: Number(e[0]?.value ?? 0), estimated_n: Number(e[0]?.n ?? 0) } : null;
+      })),
     settle(run<Record<string, unknown>>(ws, "mis_product_returns", range, ch).then((r) =>
       typed<ProductReturnRow>(r, ["units", "units_shipped", "units_returned", "units_cancelled", "return_rate"]))),
     settle(run<Record<string, unknown>>(ws, "mis_refunds", range, ch).then((r) =>

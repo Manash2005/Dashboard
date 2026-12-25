@@ -1092,12 +1092,10 @@ select pg_temp.ok((select string_agg(courier || ' ' || awb || ' ' || status, ', 
                   'an aggregator''s parcel is saved once; two ordinary couriers stay apart');
 
 -- A courier's COD remittance report (20261225000200)
-insert into public.sources (workspace_id, kind, display_name)
-values ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'Shadowfax');
 insert into public.shipments (workspace_id, courier, awb, status, delivered_at, cod_amount_minor) values
-  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT1', 'delivered', '2026-11-01T10:00Z', 100000),
-  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT2', 'delivered', '2026-11-01T10:00Z', 50000),
-  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT3', 'delivered', '2026-11-01T10:00Z', null),
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT1', 'delivered', now(), 100000),
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT2', 'delivered', now(), 50000),
+  ('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'SFREMIT3', 'delivered', now(), null),
   ('b0000000-0000-4000-8000-000000000002', 'shadowfax', 'SFREMIT2', 'delivered', '2026-11-01T10:00Z', 70000);
 set local role authenticated;
 select pg_temp.login('a0000000-0000-4000-8000-000000000101');
@@ -1143,6 +1141,74 @@ select pg_temp.ok((select cod_remitted_at is null from public.shipments
                   'a remittance report stays in its workspace and is in the audit log');
 select pg_temp.ok(not has_function_privilege('anon', 'public.courier_remittance_import(uuid, text, jsonb, text, boolean)', 'execute'),
                   'importing a remittance report needs a sign-in');
+
+-- Estimated COD payouts, shipping quotes and wallet recharges (20261225000300)
+select pg_temp.ok(private.add_business_days('2026-12-24', 2) = '2026-12-28' and private.add_business_days('2026-12-26', 2) = '2026-12-29',
+                  'a payout is expected 2 business days after delivery');
+insert into public.orders (workspace_id, source_id, external_id, placed_at, gross_minor, status, sales_channel)
+select workspace_id, id, '#EST-1', '2020-06-10T10:00Z', 100000, 'delivered', 'shopify' from public.sources
+where workspace_id = 'b0000000-0000-4000-8000-000000000001' and kind = 'shopify' limit 1;
+insert into public.order_extras (workspace_id, order_id, ship_pincode)
+select workspace_id, id, '110001' from public.orders where external_id = '#EST-1';
+insert into public.shipments (workspace_id, order_id, courier, awb, status, delivered_at, cod_amount_minor, freight_minor)
+select o.workspace_id, o.id, 'shadowfax', v.awb, 'delivered', '2020-06-15T10:00Z', 100000, v.freight
+from public.orders o, (values ('SFEST1', null), ('SFEST2', 4700)) v(awb, freight) where o.external_id = '#EST-1';
+select pg_temp.ok((select public.connector_save_estimates(id, '[{"pincode": "110001", "amount_minor": 5900}]') = 1
+                   from public.sources where kind = 'shadowfax' and workspace_id = 'b0000000-0000-4000-8000-000000000001'),
+                  'a quote is saved only for a parcel without a real charge');
+select pg_temp.ok(not exists (select 1 from public.sources s, public.connector_estimates_due(s.id) d where d.pincode = '110001'),
+                  'a priced pincode is not asked about again');
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+do $$
+declare
+  ws constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  today date := (now() at time zone 'Asia/Kolkata')::date;
+  c record; pending bigint; src uuid;
+begin
+  perform pg_temp.ok((select value from private.mis(ws, '2020-06-01', '2020-06-30') where key = 'sell_shipping') = 10600
+                     and (public.run_metric(ws, 'shipping_estimated', '2020-06-01', '2020-06-30') -> 0 ->> 'value')::int = 5900,
+                     'the MIS counts a quote until there is a real charge, and says how much is estimated');
+  select * into c from public.cod_payout_checks(ws) x where x.due_on = '2020-06-17';
+  perform pg_temp.ok(c.parcels = 1 and c.amount_minor = 100000 and not c.asked_before,
+                     'a payout counted as received is asked about; a parcel with real charges is not');
+  pending := (public.run_metric(ws, 'cod_pending', today, today + 40) -> 0 ->> 'value')::bigint;
+  perform public.cod_payout_answer(ws, c.shipment_ids, false);
+  perform pg_temp.ok((public.run_metric(ws, 'cod_pending', today, today + 40) -> 0 ->> 'value')::bigint = pending + 100000
+                     and (select cod_due_on = today + 2 from public.shipments where awb = 'SFEST1')
+                     and not exists (select 1 from public.cod_payout_checks(ws) x where x.shipment_ids && c.shipment_ids),
+                     'not come: back in COD awaiting for 2 days');
+  perform pg_temp.ok(public.cod_payout_answer(ws, c.shipment_ids, true) = 0, 'an answer to a question no longer asked changes nothing');
+  update public.shipments set cod_due_on = today where awb = 'SFEST1';
+  perform pg_temp.ok((select x.asked_before from public.cod_payout_checks(ws) x where x.shipment_ids && c.shipment_ids),
+                     'after 2 days it is asked again');
+  perform public.cod_payout_answer(ws, c.shipment_ids, true);
+  perform pg_temp.ok((select (cod_remitted_at at time zone 'Asia/Kolkata')::date = today from public.shipments where awb = 'SFEST1'),
+                     'yes saves the date');
+  select id into src from public.sources where workspace_id = ws and kind = 'shadowfax';
+  perform public.courier_set_estimates(src, '560001', 0.5);
+  perform pg_temp.ok((select config ->> 'pickup_pincode' = '560001' and config ? 'sync_requested_at' from public.sources where id = src)
+                     and (select freight_estimate_minor is null from public.shipments where awb = 'SFEST1'),
+                     'a new pickup pincode asks for new quotes');
+  begin
+    perform public.courier_set_estimates(src, '56001', 0.5);
+    raise exception 'FAIL: a 5-digit pincode was saved';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.cod_payout_answer('b0000000-0000-4000-8000-000000000002', c.shipment_ids, true);
+    raise exception 'FAIL: a founder answered for another workspace';
+  exception when insufficient_privilege then null;
+  end;
+  perform pg_temp.ok((select private.mis_line(o.option_key) from public.categories k join private.category_options(ws) o on o.category_id = k.id
+                      where k.workspace_id = ws and k.system_key = 'mm_courier_wallet') = 'mm_courier_wallet',
+                     'a courier wallet recharge stays out of the MIS');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', true);
+select pg_temp.ok(not has_function_privilege('authenticated', 'public.connector_save_estimates(uuid, jsonb)', 'execute')
+                  and not has_function_privilege('anon', 'public.cod_payout_answer(uuid, uuid[], boolean)', 'execute'),
+                  'only the worker saves quotes, and answers need a sign-in');
 
 -- Every built-in metric template compiles and runs against the seed (as the
 -- founder, since cross-table figures check the caller's permissions).

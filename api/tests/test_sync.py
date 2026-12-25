@@ -405,3 +405,25 @@ def test_a_database_without_store_sessions_still_saves_everything_else():
     fake.sessions_missing = True
     result, _ = run(fake, shopify_api, since=date(2026, 11, 1), until=date(2026, 11, 30))
     assert result.status == "success" and result.stats["sessions_not_saved"] == 2 and result.stats["extras_new"] == 2
+
+
+@pytest.mark.parametrize(("status", "stats"), [(200, {"quotes_asked": 1, "shipping_estimated": 3}), (503, {"quotes_failed": 1})])
+def test_shadowfax_shipping_is_estimated_and_never_fails_the_sync(status, stats):
+    saved = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("connector_estimates_due"):
+            return httpx.Response(200, json=[{"pincode": "110001", "parcels": 3}])
+        if req.url.path.endswith("connector_save_estimates"):
+            saved.append(json.loads(req.content)["p_quotes"])
+            return httpx.Response(200, json=3)
+        if req.url.host == "dale.shadowfax.in":
+            return httpx.Response(status, json={"message": "Success", "shipping_rate": "59.00", "gst": "10.62"})
+        return db(req)
+
+    db = FakePostgrest(source("shadowfax", config={"pickup_pincode": "560001", "parcel_weight_kg": 0.5}))
+    http = Recorder(handler).client()
+    r = sync(Supabase("https://p.supabase.co", SERVICE_KEY, http, sleep=lambda _s: None), http, SOURCE_ID,
+             env={"TEST_SOURCE_SECRET": "t"}, sleep=lambda _s: None)
+    assert r.status == "success" and stats.items() <= r.stats.items()
+    assert saved == ([[{"pincode": "110001", "amount_minor": 5900}]] if status == 200 else [])

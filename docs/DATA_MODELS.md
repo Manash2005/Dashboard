@@ -235,6 +235,12 @@ environment variable that holds the secret, or the Vault secret. See `api/app/co
   courier's remittance report, for people with `logistics.write`. `apply = false` only previews. It sets
   `cod_remitted_at`, fills a missing `cod_amount_minor`, keeps the rows in `raw_records` and the old values
   in `audit_log`.
+- Estimates (20261225000300): `shipments.freight_estimate_minor` is a courier's quoted price, used while
+  `freight_minor` is null; `private.cod_paid_on(...)` gives the day a COD payout counts as received, and
+  `cod_due_on` holds the next day to ask after a "Not yet". `cod_payout_checks` lists payouts to confirm,
+  `cod_payout_answer` saves the answer, `courier_set_estimates` the pickup pincode and weight. The worker
+  reads `connector_estimates_due` and writes `connector_save_estimates` (service role).
+- Category `mm_courier_wallet` (Money movement): courier wallet recharges, outside the MIS.
 
 ### 4.1.1b Scheduled syncs (migrations 1100–1200)
 

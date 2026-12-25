@@ -18,7 +18,7 @@ import { InfoButton } from "./MisView";
 import { ChartCard, DataTable, HBars, MonthBars } from "./viz";
 
 const OPEX = ACCOUNT_GROUPS.find((g) => g.key === "g_opex")!;
-const OUTSIDE = ["stock_purchase", "asset_purchase", "mm_gst_paid", "mm_drawings", "mm_loan_repayment", "mm_income_tax", "mm_capital_in"];
+const OUTSIDE = ["stock_purchase", "asset_purchase", "mm_gst_paid", "mm_courier_wallet", "mm_drawings", "mm_loan_repayment", "mm_income_tax", "mm_capital_in"];
 
 function Failed({ title, error }: { title: string; error: string }) {
   return (

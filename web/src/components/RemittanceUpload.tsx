@@ -87,7 +87,7 @@ export function RemittanceUpload({ courier, workspaceId, onSaved }: {
     try {
       const done = await send(picked.name, checked.rows, true);
       reset();
-      onSaved(`${parcels(done.newly_paid)} marked as paid. ${courier.name} COD awaiting is now ${moneyExact(done.awaiting_after_minor)}.`);
+      onSaved(`${parcels(done.newly_paid)} confirmed as paid. ${courier.name} COD awaiting is now ${moneyExact(done.awaiting_after_minor)}.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the report.");
     } finally {
@@ -107,8 +107,8 @@ export function RemittanceUpload({ courier, workspaceId, onSaved }: {
     <div className="mt-4 border-t border-line pt-4">
       <p className="text-sm font-medium">COD remittance</p>
       <p className="mt-1 text-xs text-fg2">
-        {courier.name} does not tell Founder OS when it pays you, so delivered COD counts as awaiting until you upload its remittance
-        report (CSV). Only the tracking number, date and amount are read.
+        {courier.name} does not tell Founder OS when it pays you, so COD counts as received 2 business days after delivery and the
+        Dashboard asks whether it came. Its remittance report (CSV) confirms many at once; only the tracking number, date and amount are read.
       </p>
       <input ref={input} type="file" accept=".csv,text/csv" className="sr-only" tabIndex={-1} aria-label={`${courier.name} remittance report`}
         onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
@@ -138,8 +138,8 @@ export function RemittanceUpload({ courier, workspaceId, onSaved }: {
             <div className="text-sm" role="status">
               <p>
                 {p.newly_paid > 0
-                  ? <>{parcels(p.newly_paid)} will be marked as paid ({moneyExact(p.newly_paid_minor)}). {courier.name} COD awaiting goes from {moneyExact(p.awaiting_before_minor)} to <strong>{moneyExact(p.awaiting_after_minor)}</strong>.</>
-                  : p.matched > 0 ? "Every parcel in this report is already marked as paid." : "None of the parcels in this report are in Founder OS."}
+                  ? <>{parcels(p.newly_paid)} will be confirmed as paid ({moneyExact(p.newly_paid_minor)}). {courier.name} COD awaiting goes from {moneyExact(p.awaiting_before_minor)} to <strong>{moneyExact(p.awaiting_after_minor)}</strong>.</>
+                  : p.matched > 0 ? "Every parcel in this report is already confirmed as paid." : "None of the parcels in this report are in Founder OS."}
               </p>
               {notes.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-fg2">{notes.map((t) => <li key={t}>{t}</li>)}</ul>}
             </div>
