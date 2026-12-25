@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.connectors import ConnectorError
-from app.sync.run import Supabase, sync
+from app.sync.run import Supabase, awbs_to_track, sync
 from tests.conftest import Recorder, fixture
 
 SOURCE_ID = "11111111-1111-4111-8111-111111111111"
@@ -260,23 +260,52 @@ def test_failure_after_a_written_chunk_is_partial(monkeypatch):
     assert result.status == "partial" and result.error_code == "db_22P02"
 
 
-def test_courier_sync_tracks_open_awbs():
-    fake = FakePostgrest(source("velocity", config={"tracks_couriers": ["velocity", "delhivery"]}),
-                         shipments=[{"awb": "A1", "courier": "velocity"}, {"awb": "A2", "courier": "delhivery"}])
+def saved(awb: str, courier: str, status: str = "in_transit", **kw: Any) -> dict[str, Any]:
+    return {"awb": awb, "courier": courier, "order_id": None, "status": status, "freight_minor": None,
+            "cod_amount_minor": None, "cod_remitted_at": None, **kw}
+
+
+def test_courier_sync_joins_saved_shipments():
+    fake = FakePostgrest(source("velocity"), shipments=[
+        saved("A1", "delhivery", order_id="o-1"), saved("A2", "velocity"), saved("A3", "bluedart")])
 
     def velocity(req):
-        assert json.loads(req.content)["awbs"] == ["A1", "A2"]
-        if req.url.path.endswith("order-tracking"):
-            return httpx.Response(200, json={"result": {
-                "A2": {"tracking_data": {"shipment_status": "rto_delivered", "shipment_track": [{"order_id": "1002"}]}}}})
+        name, body = req.url.path.rsplit("/", 1)[1], json.loads(req.content)
+        if name == "shipments":  # Velocity lists A1; A2 is older than its list; A3 is not Velocity's
+            return httpx.Response(200, json={"meta": {"total": 1}, "data": [{"attributes": {
+                "tracking_number": "A1", "status": "rto_in_transit", "is_cod": False, "order": {"display_id": "1002"}}}]})
+        if name == "order-tracking":
+            assert body["awbs"] == ["A2"]
+            return httpx.Response(200, json={"result": {"A2": {"tracking_data": {"shipment_status": "delivered"}}}})
         return httpx.Response(200, json={"data": []})
     result, _ = run(fake, velocity, until=date(2026, 11, 30))
-    assert result.status == "success"
+    assert result.status == "success" and result.stats["shipments_listed"] == 1
     params = fake.calls[0][1]
-    assert params["courier"] == "in.(velocity,delhivery)" and params["or"] == "(status.in.(created,in_transit),freight_minor.is.null)"
-    assert params["created_at"] == "gte.2026-10-01"
+    assert params["workspace_id"] == "eq.ws-1" and params["created_at"] == "gte.2026-10-01" and "courier" not in params
     batch = next(c[1]["p_batch"] for c in fake.calls if c[0] == "connector_ingest")
-    assert batch["shipments"] == [{"courier": "delhivery", "awb": "A2", "status": "rto", "order_external_id": "1002"}]
+    assert batch["shipments"] == [{"courier": "delhivery", "awb": "A1", "status": "rto", "cod_amount_minor": 0},
+                                  {"courier": "velocity", "awb": "A2", "status": "delivered"}]
+
+
+def test_saved_shipments_are_read_past_the_first_thousand():
+    rows = [saved(f"S{i}", "shadowfax") for i in range(2300)]
+
+    def pages(req):
+        start = int(req.url.params["offset"])
+        return httpx.Response(200, json=rows[start:start + int(req.url.params["limit"])])
+    db = Supabase("https://ref.supabase.test", SERVICE_KEY, Recorder(pages).client(), sleep=lambda s: None)
+    assert db.shipments("ws-1", date(2026, 11, 1)) == rows
+
+
+def test_which_saved_awbs_each_courier_is_asked_about():
+    rows = [saved("SF1", "shadowfax"), saved("SF2", "shadowfax", "delivered"),
+            saved("SF3", "shadowfax", "delivered", cod_amount_minor=0), saved("SF4", "other"),
+            saved("D1", "delhivery"), saved("D2", "delhivery", "delivered"),
+            saved("V1", "velocity", "delivered"), saved("V2", "velocity", "delivered", freight_minor=6500)]
+    assert awbs_to_track("shadowfax", rows, {}) == ["SF1", "SF2", "SF4"], "SF3 is finished; SF2 was never confirmed"
+    assert awbs_to_track("delhivery", rows, {}) == ["D1"]
+    assert awbs_to_track("velocity", rows, {}) == ["V1"]
+    assert awbs_to_track("velocity", rows, {"tracks_couriers": ["velocity", "delhivery"]}) == ["D1", "D2", "V1"]
 
 
 def test_csv_import_needs_no_credentials():

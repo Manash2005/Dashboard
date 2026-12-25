@@ -187,8 +187,30 @@ only 60 days and returning customers count as new), `read_customers` (the
 orders query is refused without it; only the customer id is read, then
 hashed), `read_products` and `read_inventory` (unit cost), and `read_reports`
 (store sessions, for conversion rate). Velocity calls are
-paced to its limits (6 s between tracking calls, 12 s between finance calls),
-so 5,000 open AWBs take about half an hour.
+paced to its limits (0.6 s between list calls, 3 s between tracking calls, 12 s
+between finance calls of 100 AWBs), so 5,000 billed parcels take about 20 minutes.
+
+### Couriers a founder connects with one key
+
+Neither Velocity nor Shadowfax offers other apps a sign-in-and-approve flow, so
+the Connections page links to the page the key is on, and **Paste and connect**
+does the rest: `POST /api/connect/courier` checks the key with the courier, then
+`courier_connect_key` keeps it in Vault and queues the first sync (90 days back).
+
+| | Velocity | Shadowfax |
+|---|---|---|
+| Key | `dashboard.velocity.in/shipping/settings/api-keys`, at most 365 days | Shadowfax 360 > Resources, production token, does not expire |
+| Finds shipments by | listing the account | asking about the AWBs the store recorded (it has no list call) |
+| Status, RTO, delivery date | yes | yes |
+| COD amount | yes | yes |
+| Shipping and RTO charges | yes | not in its API: import its billing report (`--csv`) |
+| COD remittance date | yes | not in its API: import its remittance report (`--csv`) |
+| Docs | <https://www.velocity.in/shipping-faq/api/> | <https://developer.shadowfax.in/docs> |
+
+A key the courier stops accepting shows as "Needs reconnecting". Customers' names,
+phones and addresses in the couriers' answers are dropped before anything is saved.
+To try the page without real accounts, set `COURIER_DEV_API_BASE` to a local mock
+(ignored in production).
 
 ### Keeping sources in sync
 
@@ -198,7 +220,8 @@ button. The database decides what is due (`connector_due_sources`):
 | Kind | Every | Reads |
 |---|---|---|
 | `shopify` | hour | only orders changed since the last sync, plus 2 hours of overlap (`overlap_minutes`) |
-| `velocity`, `delhivery`, `shadowfax` | 3 hours | open shipments |
+| `velocity` | 3 hours | every shipment of the last 60 days; charges and remittance when they can have changed, and all charges once a day |
+| `delhivery`, `shadowfax` | 3 hours | open shipments |
 | `razorpay`, `meta_ads`, `google_ads` | 6 hours | from 3 days before the last sync |
 
 `config.sync_every_minutes` overrides it per source (15 minutes at least).

@@ -1021,6 +1021,76 @@ end $$;
 reset role;
 select set_config('request.jwt.claims', '', true);
 
+-- Connecting a courier with a key (20261225000100)
+set local role authenticated;
+select pg_temp.login('a0000000-0000-4000-8000-000000000101');
+do $$
+declare
+  ws constant uuid := 'b0000000-0000-4000-8000-000000000001';
+  before int := (select count(*) from public.sources where workspace_id = ws);
+  v uuid; v2 uuid; s public.sources; ref text;
+begin
+  v := public.courier_connect_key(ws, 'velocity', '  vel-key-0001  ', 'bearer');
+  select * into s from public.sources where id = v;
+  ref := s.credentials_ref;
+  perform pg_temp.ok(s.kind = 'velocity' and s.status = 'active' and ref like 'vault:%'
+                     and s.config ->> 'connected_via' = 'api_key' and s.config ->> 'key_hint' = '0001'
+                     and s.config ? 'sync_requested_at', 'connecting a courier saves the key and queues the first sync');
+  perform pg_temp.ok((select count(*) from public.sources where workspace_id = ws) = before,
+                     'connecting adopts the source that so far held uploads');
+  update public.sources set config = config || '{"reauth_required": true}' where id = v;
+  v2 := public.courier_connect_key(ws, 'velocity', 'vel-key-0002', 'raw');
+  select * into s from public.sources where id = v;
+  perform pg_temp.ok(v2 = v and s.credentials_ref = ref and not s.config ? 'reauth_required'
+                     and s.config ->> 'auth_scheme' = 'raw', 'a new key replaces the old one on the same source');
+  begin
+    perform public.courier_connect_key(ws, 'velocity', E'two\nlines-of-text', null);
+    raise exception 'FAIL: a key with a line break was saved';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.courier_connect_key(ws, 'shopify', 'some-other-key', null);
+    raise exception 'FAIL: a store was connected as a courier';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.courier_connect_key('b0000000-0000-4000-8000-000000000002', 'velocity', 'vel-key-0003', null);
+    raise exception 'FAIL: a founder connected a courier to another workspace';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+select pg_temp.login('a0000000-0000-4000-8000-000000000103');   -- accounts: no sources.manage
+do $$
+begin
+  perform public.courier_connect_key('b0000000-0000-4000-8000-000000000001', 'shadowfax', 'sfx-token-1', null);
+  raise exception 'FAIL: an employee connected a courier';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', true);
+select pg_temp.ok(not has_function_privilege('anon', 'public.courier_connect_key(uuid, text, text, text)', 'execute'),
+                  'connecting a courier needs a sign-in');
+select pg_temp.ok(exists (select 1 from public.sources
+                          where workspace_id = 'b0000000-0000-4000-8000-000000000001' and kind = 'velocity'
+                            and public.connector_credentials(id) = 'vel-key-0002'),
+                  'the worker reads the latest courier key');
+
+-- An aggregator and the carrier it uses share one row per parcel, whoever reports it first
+insert into public.shipments (workspace_id, courier, awb, status) values
+  ('b0000000-0000-4000-8000-000000000001', 'delhivery', 'JOINTEST1', 'in_transit'),
+  ('b0000000-0000-4000-8000-000000000001', 'velocity',  'JOINTEST2', 'in_transit'),
+  ('b0000000-0000-4000-8000-000000000001', 'delhivery', 'JOINTEST3', 'in_transit');
+insert into public.shipments (workspace_id, courier, awb, status) values
+  ('b0000000-0000-4000-8000-000000000001', 'velocity',  'JOINTEST1', 'delivered'),
+  ('b0000000-0000-4000-8000-000000000001', 'bluedart',  'JOINTEST2', 'delivered'),
+  ('b0000000-0000-4000-8000-000000000001', 'bluedart',  'JOINTEST3', 'delivered'),
+  ('b0000000-0000-4000-8000-000000000002', 'velocity',  'JOINTEST1', 'created')
+on conflict (workspace_id, courier, awb) do update set status = excluded.status;
+select pg_temp.ok((select string_agg(courier || ' ' || awb || ' ' || status, ', ' order by awb, courier) from public.shipments
+                   where awb like 'JOINTEST%' and workspace_id = 'b0000000-0000-4000-8000-000000000001')
+                  = 'delhivery JOINTEST1 delivered, velocity JOINTEST2 delivered, bluedart JOINTEST3 delivered, delhivery JOINTEST3 in_transit',
+                  'an aggregator''s parcel is saved once; two ordinary couriers stay apart');
+
 -- Every built-in metric template compiles and runs against the seed (as the
 -- founder, since cross-table figures check the caller's permissions).
 select pg_temp.login('a0000000-0000-4000-8000-000000000101');

@@ -37,6 +37,7 @@ from app.connectors.base import IST
 from app.connectors.http import json_of, request
 
 CHUNK = 500
+PAGE = 1000
 # app-level settings a connector may need (refreshing OAuth tokens), never per source
 APP_ENV = ("SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET")
 DB_RETRY = frozenset({429, 502, 503, 504})
@@ -88,17 +89,40 @@ class Supabase:
             raise ConnectorError("unknown_source", "no such source")
         return rows[0]
 
-    def open_shipments(self, workspace_id: str, couriers: list[str], missing_freight: bool, since: date) -> list[dict[str, str]]:
-        cond = "status.in.(created,in_transit)" + (",freight_minor.is.null" if missing_freight else "")
-        rows = self._call("GET", "/rest/v1/shipments", params={
-            "select": "awb,courier",
-            "workspace_id": f"eq.{workspace_id}",
-            "courier": f"in.({','.join(couriers)})",
-            "or": f"({cond})",
-            "created_at": f"gte.{since.isoformat()}",
-            "order": "created_at.desc",
-            "limit": "5000"})
-        return rows or []
+    def shipments(self, workspace_id: str, since: date) -> list[dict[str, Any]]:
+        """Every shipment saved since then, under any courier's name (an aggregator's parcels are often
+        recorded under the carrier's). Read in pages: Supabase returns at most 1,000 rows a call."""
+        out: list[dict[str, Any]] = []
+        while True:
+            rows = self._call("GET", "/rest/v1/shipments", params={
+                "select": "awb,courier,order_id,status,freight_minor,cod_amount_minor,cod_remitted_at",
+                "workspace_id": f"eq.{workspace_id}",
+                "created_at": f"gte.{since.isoformat()}",
+                "order": "id",
+                "limit": str(PAGE),
+                "offset": str(len(out))}) or []
+            out.extend(rows)
+            if len(rows) < PAGE:
+                return out
+
+
+def awbs_to_track(kind: str, rows: list[dict[str, Any]], config: dict[str, Any]) -> list[str]:
+    """The saved AWBs a courier should be asked about."""
+    couriers = set(config.get("tracks_couriers") or [config.get("courier") or kind])
+    out = []
+    for r in rows:
+        due = r["status"] in ("created", "in_transit")
+        ours = r["courier"] in couriers
+        if kind == "velocity":
+            due = due or r.get("freight_minor") is None
+        elif kind == "shadowfax":
+            # once at least, even if the store already says delivered (it may be an RTO): the COD amount
+            # is empty until Shadowfax has answered. Its AWBs start with SF, whatever name the store used.
+            due = due or r.get("cod_amount_minor") is None
+            ours = ours or r["awb"].upper().startswith("SF")
+        if due and ours:
+            out.append(r["awb"])
+    return list(dict.fromkeys(out))
 
 
 @dataclass
@@ -156,11 +180,12 @@ def sync(db: Supabase, http: httpx.Client, source_id: str, *, since: date | None
                                                        {"p_source_id": src["id"], "p_secret": value}),
                       needs_reauth=lambda: db.rpc("connector_needs_reauth", {"p_source_id": src["id"]}))
     if src["kind"] in COURIERS and csv_text is None:
-        couriers = list(config.get("tracks_couriers") or [config.get("courier") or src["kind"]])
-        rows = db.open_shipments(src["workspace_id"], couriers, src["kind"] == "velocity",
-                                 until - timedelta(days=int(config.get("track_days", 60))))
-        ctx.open_awbs = [r["awb"] for r in rows]
+        window = min(since, until - timedelta(days=int(config.get("track_days", 60))))
+        # rows linked to an order last, so they win when an AWB was saved twice
+        rows = sorted(db.shipments(src["workspace_id"], window), key=lambda r: r.get("order_id") is not None)
+        ctx.stored = {r["awb"]: r for r in rows}
         ctx.awb_courier = {r["awb"]: r["courier"] for r in rows}
+        ctx.open_awbs = awbs_to_track(src["kind"], rows, config)
 
     if dry_run:
         records = connector.parse_csv(csv_text, ctx) if csv_text is not None else connector.fetch(ctx)
